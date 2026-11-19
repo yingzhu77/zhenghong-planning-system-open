@@ -2,15 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { getProfile, withIdentity } from './database.mjs';
 import { resolveCompletionSource } from './completion-sources.mjs';
 import { HttpError } from './errors.mjs';
-import { recognizeProgress, reportProgressEntries, validProgressDate } from './progress-status.mjs';
+import { recognizeProgress, reportProgressEntries, shanghaiDate, validProgressDate } from './progress-status.mjs';
 
-const shanghaiDay = timestamp => new Date(new Date(timestamp).getTime() + 8 * 3600000).toISOString().slice(0, 10);
-const today = () => shanghaiDay(Date.now());
 const fail = (status, message) => { throw new HttpError(status, message, 'reported_completion'); };
 const identity = (client, id) => client.query("SELECT set_config('app.current_user_id',$1,true)", [id]);
 const evidenceId = entry => JSON.stringify([entry.key, entry.ownerId]);
 
-function uniqueEntries(report) {
+export function uniqueReportProgressEntries(report) {
   const seen = new Map();
   for (const entry of reportProgressEntries(report)) {
     const id = evidenceId(entry);
@@ -21,10 +19,11 @@ function uniqueEntries(report) {
 
 export function annotateReportProgress(report) {
   if (!report.id || !report.project_id || !report.author_id || !report.biz) return report;
-  const reportedOn = today();
-  const recognized = uniqueEntries(report).map(entry => {
+  const reportedOn = shanghaiDate(report.updated_at || report.submitted_at || undefined);
+  const recognized = uniqueReportProgressEntries(report).map(entry => {
     const result = recognizeProgress({...entry, reportedOn});
-    return { source_key:entry.key, owner_id:entry.ownerId, status:result.status };
+    return { source_key:entry.key, owner_id:entry.ownerId, status:result.status,
+      ...(result.completedOn ? { completed_on:result.completedOn } : {}) };
   }).filter(entry => entry.status !== 'not_reported');
   return recognized.length ? {...report, progress_recognition:recognized} : report;
 }
@@ -60,10 +59,23 @@ async function complete(client, owner, report, entry, completedOn, submittedBy) 
   return true;
 }
 
+export async function protectReportedCompletionDates(client, existing, edits) {
+  const prior = new Map(uniqueReportProgressEntries(existing).filter(entry => entry.actualDate).map(entry => [entry.key,entry.actualDate]));
+  const dates = new Map(uniqueReportProgressEntries({...existing,...edits}).filter(entry => entry.actualDate).map(entry => [entry.key,entry.actualDate]));
+  const changed = new Map([...dates].filter(([key,date]) => date !== prior.get(key)));
+  for (const key of prior.keys()) if (!dates.has(key)) changed.set(key, '');
+  if (!changed.size) return;
+  const approvals = (await client.query(`SELECT source_key,completion_date::text AS completed_on FROM public.completion_requests
+    WHERE owner_id=$1 AND status='approved' AND source_snapshot->'completion_feedback'->>'report_id'=$2
+      AND source_key=ANY($3::text[])`, [existing.author_id,String(existing.id),[...changed.keys()]])).rows;
+  if (approvals.some(approval => changed.get(approval.source_key) !== approval.completed_on))
+    fail(409,'本期已有按实际完成时间自动销项的事项。请保留该日期，确需更正时联系管理员。');
+}
+
 export async function completeFromReport(client, user, report, collaborative = false) {
   if (!report?.id || report.author_id !== user.id) return;
-  const reportedOn = today();
-  const entries = uniqueEntries(report).filter(entry => (collaborative || entry.ownerId===user.id) && entry.progress.trim().length<=10000)
+  const reportedOn = shanghaiDate();
+  const entries = uniqueReportProgressEntries(report).filter(entry => (collaborative || entry.ownerId===user.id) && entry.progress.trim().length<=10000)
     .sort((a,b)=>a.key.localeCompare(b.key) || a.ownerId.localeCompare(b.ownerId));
   for (const entry of entries) {
     const {completedOn} = recognizeProgress({...entry, reportedOn});
@@ -76,7 +88,7 @@ export async function completeFromReport(client, user, report, collaborative = f
 
 export async function supplyReportedCompletionDate(pool, user, body) {
   const {report_id:id, source_key:key, completion_date:date} = body || {};
-  const reportedOn = today();
+  const reportedOn = shanghaiDate();
   if (typeof id!=='string' || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id)>9223372036854775807n
     || typeof key!=='string' || !key.length || key.length>500 || key.includes('\u0000') || !validProgressDate(date, reportedOn))
     fail(400,'请填写有效的实际完成日期。');
@@ -84,9 +96,9 @@ export async function supplyReportedCompletionDate(pool, user, body) {
     const profile = await getProfile(client, user.id);
     if (profile?.role!=='pm' || profile.status!=='approved') fail(403,'当前账号不能补填实际完成日期。');
     const report = (await client.query('SELECT id,project_id,author_id,updated_at,updated_at::text AS evidence_revision,submitted_at,biz FROM public.reports WHERE id=$1',[id])).rows[0];
-    const entry = report && uniqueEntries(report).find(entry => entry.key===key && entry.ownerId===user.id);
+    const entry = report && uniqueReportProgressEntries(report).find(entry => entry.key===key && entry.ownerId===user.id);
     if (!entry) fail(403,'只能为本人承办且已提交的事项补日期。');
-    const latest = [reportedOn, shanghaiDay(report.updated_at || report.submitted_at)].sort()[0];
+    const latest = [reportedOn, shanghaiDate(report.updated_at || report.submitted_at)].sort()[0];
     if (date>latest || entry.progress.trim().length>10000) fail(400,'实际完成日期应在该周报保存当天或之前。');
     const status = recognizeProgress({...entry, reportedOn:latest}).status;
     if (status!=='awaiting_date') fail(409,'该反馈当前无需补完成日期，请刷新后核对。');

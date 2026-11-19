@@ -453,8 +453,18 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   await leadPanel.getByRole('button',{name:'保存事项',exact:true}).click();
   assert.equal((await updated).status(),200);
   await expect(editorPanel.getByRole('row').filter({hasText:'临时补充现场图纸复核及会签'})).toBeVisible({timeout:18000});
-  await cell(editor,newId+':prog').fill('组员已完成复核');
-  await expect(cell(lead,newId+':prog')).toHaveText('组员已完成复核',{timeout:18000});
+  await cell(editor,newId+':prog').fill('完成。');
+  await expect(cell(lead,newId+':prog')).toHaveText('完成。',{timeout:18000});
+  await expect(leadPanel.getByRole('columnheader')).toHaveText(['序号','模块','事项','计划完成时间','当周进展','实际完成时间']);
+  const dateCell=newId+':actual_date';
+  const dateInput=page=>page.locator('[data-actual-date="'+dateCell+'"]');
+  await dateInput(editor).fill(fixture.week);
+  await dateInput(editor).blur();
+  await expect(dateInput(lead)).toHaveValue(fixture.week,{timeout:18000});
+  const changeDate=data=>lead.request.post(fixture.base+'/api/weekly-collaboration/change',
+    {headers,data:{...scope,plan_id:planId,cell:dateCell,operation_id:randomUUID(),...data}});
+  assert.equal((await changeDate({actual_date:'',previous_date:''})).status(),409);
+  assert.equal((await changeDate({actual_date:'2099-01-02',previous_date:fixture.week})).status(),400);
   const leadFooter=lead.locator('[data-weekly-collaboration-footer]');
   await expect(lead.locator('#report-attachments + [data-weekly-collaboration-footer]')).toHaveCount(1);
   await expect(lead.getByRole('button',{name:'保存本期反馈',exact:true})).toHaveCount(0);
@@ -513,13 +523,18 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   assert.deepEqual(report.coord_items.map(row=>[row.source_id,row.who_id,row.what,row.by]),[
     [savedRow.source_id,receiver,outgoing,fixture.week]
   ]);
-  assert.equal(supplement.prog,'组员已完成复核');
+  assert.equal(supplement.prog,'完成。');
+  assert.equal(supplement.actual_completion_date,fixture.week);
+  const [recognizedItem]=(await fixture.admin.query(`SELECT status,reviewer_name,completion_date::text AS completed_on
+    FROM public.completion_requests WHERE source_key=$1`,['monthly:hf:'+planId+':'+newId])).rows;
+  assert.deepEqual(recognizedItem,{status:'approved',reviewer_name:'系统识别',completed_on:fixture.week});
   assert.equal(report.biz.monthly_plan_id,planId);
   const after=await lead.request.post(fixture.base+'/api/monthly-plans/list',{headers,data:planRequest});
   assert.equal(after.status(),200);
   const [synced]=(await after.json()).data;
   assert.equal(synced.id,planId);
   assert.deepEqual(synced.items[0],originalPlan.items[0]);
+  assert.equal(synced.items.find(item=>item.source_id===newId).actual_completion_date,undefined);
   const formatting={ops:[{insert:'临时补充现场图纸复核及会签',attributes:{bold:true,color:'#d81e06'}}]};
   assert.deepEqual(synced.rich_text.fields['items.1.name'],formatting);
   assert.deepEqual(report.rich_text.fields['biz.items.1.name'],formatting);
@@ -579,12 +594,28 @@ test('独立住宅保留同周旧综合报告，仍可选择本人专业协同�
   await expect(housing.locator('.planning-mainnav')).not.toContainText('协同填报');
   await expect(housing.locator('[aria-label="本期填报信息"]')).toBeVisible();
   await expectSharedReportLayout(housing);
-  await expect(workspace.getByRole('columnheader')).toHaveText(['模块','事项','完成时间','当周进展']);
+  await expect(workspace.getByRole('columnheader')).toHaveText(['序号','项目','模块','事项','计划完成时间','当周进展','实际完成时间']);
   await workspace.getByRole('button',{name:'＋ 增加事项'}).click();
   await workspace.getByLabel('模块',{exact:true}).fill('住宅工程');
   await workspace.getByLabel('事项',{exact:true}).fill('匿名住宅楼层复核');
   await workspace.getByRole('button',{name:'添加事项'}).click();
-  await expect(workspace).toContainText('匿名住宅楼层复核');
+  const housingRow=workspace.getByRole('row').filter({hasText:'匿名住宅楼层复核'});
+  await expect(housingRow.locator('td[data-label="序号"]')).toHaveText('1');
+  await expect(housingRow.locator('td[data-label="项目"]')).toHaveText(/住宅/);
+  const housingDate=housingRow.getByLabel('第1项实际完成时间');
+  await housingDate.fill(fixture.week);
+  await housingDate.blur();
+  await expect(workspace.locator('[data-collaboration-status]')).toHaveAttribute('data-state','saved');
+  const roomScope={project_id:projectId,line,week:fixture.week};
+  const opened=await housing.request.post(fixture.base+'/api/weekly-collaboration/open',{headers,data:roomScope});
+  assert.equal(opened.status(),200);
+  const dateOnlyPlan=(await opened.json()).data.plan;
+  const deleteWithDate=await housing.request.post(fixture.base+'/api/weekly-collaboration/month-items',{
+    headers,data:{...roomScope,month:fixture.month,revision:dateOnlyPlan.revision,action:'delete',
+      source_id:dateOnlyPlan.items[0].source_id,operation_id:randomUUID()}
+  });
+  assert.equal(deleteWithDate.status(),409);
+  assert.match((await deleteWithDate.json()).error.message,/实际完成时间/);
   const progress=workspace.locator('[data-collaboration-cell$=":prog"] .ql-editor');
   await expect(progress).toBeEditable();
   const writing=housing.waitForResponse(response=>response.url().endsWith('/api/weekly-collaboration/change'));
@@ -595,6 +626,7 @@ test('独立住宅保留同周旧综合报告，仍可选择本人专业协同�
   await housing.reload();
   await housing.locator('#planResLine').selectOption(line);
   await expect(progress).toHaveText('住宅工程匿名进展');
+  await expect(housingDate).toHaveValue(fixture.week);
   await workspace.getByRole('button',{name:/准备下月/}).click();
   await workspace.getByRole('button',{name:'＋ 增加事项'}).click();
   await workspace.getByLabel('模块',{exact:true}).fill('下月工程');
@@ -624,6 +656,7 @@ test('独立住宅保留同周旧综合报告，仍可选择本人专业协同�
   const overview=housing.locator('.professional-overview[data-report-id]');
   await expect(overview).toContainText('本期专业汇总');
   await expect(overview).toContainText('住宅工程匿名进展');
+  await expect(overview.getByRole('row').filter({hasText:'匿名住宅楼层复核'}).locator('td[data-label="实际完成时间"]')).toHaveText(fixture.week);
   await expect(overview).not.toContainText('下月匿名任务');
   assert.deepEqual((await fixture.admin.query('SELECT * FROM public.reports WHERE id=$1',[legacyReport.id])).rows[0],legacyReport);
   assert.deepEqual(errors,[]);
@@ -695,5 +728,46 @@ test('已配置的下周可提前从填报页进入并续编，未加入的项�
   assert.equal(savedReports.rows.length,0);
   await periodPicker.selectOption(current);
   await expect(workspace).toHaveCount(0);
+  assert.deepEqual(errors,[]);
+});
+
+
+test('合并住宅分期按原归属或唯一项目名称回读，无法识别的事项标注待核对', {timeout:60000}, async t=>{
+  const fixture=await createFixture(t);
+  await fixture.admin.query(`INSERT INTO public.projects(id,name,project_type) VALUES
+    ('zhx1','匿名新城一期','res'),('zhx2','匿名新城二期','res'),('klq','匿名新城三期','res')`);
+  await fixture.admin.query(`INSERT INTO public.project_members(user_id,project_id,role_in_project)
+    SELECT 'demo-pm-res',id,'pm' FROM public.projects WHERE id IN ('zhx1','zhx2','klq')`);
+  await fixture.admin.query("UPDATE public.profiles SET discipline='工程' WHERE user_id='demo-pm-res'");
+  const browser=await chromium.launch({channel:'msedge',headless:true});
+  t.after(()=>browser.close());
+  const errors=[], requests=[], headers={Origin:fixture.base};
+  const [ops,reporter]=await Promise.all([
+    login(browser,fixture,'demo-ops',errors,requests),
+    login(browser,fixture,'demo-pm-res',errors,requests)
+  ]);
+  const scope={project_id:'zhx1',report_scope_id:'zhenghongxu-residential',line:'工程'};
+  const due=fixture.month+'-25';
+  const items=[
+    {source_id:'recorded-phase',project_id:'zhx2',mod:'工程',name:'核对原分期',due},
+    {source_id:'named-phase',mod:'验收',name:'匿名新城三期现场验收',due},
+    {source_id:'unresolved-phase',mod:'工程',name:'一批次：取得联合验收意见书',due}
+  ];
+  const planned=await reporter.request.post(fixture.base+'/api/monthly-plans/confirm',{
+    headers,data:{...scope,month:fixture.month,items}
+  });
+  assert.equal(planned.status(),200,JSON.stringify((await planned.json()).error));
+  const configured=await ops.request.post(fixture.base+'/api/weekly-collaboration/settings',{
+    headers,data:{...scope,week:fixture.week,submitter_id:'demo-pm-res'}
+  });
+  assert.equal(configured.status(),200,JSON.stringify((await configured.json()).error));
+  await openWorkspace(reporter,scope.project_id);
+  const table=reporter.locator('[data-collaboration-table]');
+  await expect(table.locator('td[data-label="项目"]')).toHaveText([
+    '匿名新城二期','匿名新城三期',/分期待核对/
+  ]);
+  await expect(table.locator('td[data-label="序号"]')).toHaveText(['1','2','3']);
+  await expect(table.locator('td[data-label="模块"]')).toHaveText(['工程','验收','工程']);
+  await table.screenshot({path:'.local/weekly-collaboration-browser/residential-actual-date.png'});
   assert.deepEqual(errors,[]);
 });

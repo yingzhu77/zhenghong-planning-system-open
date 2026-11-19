@@ -76,13 +76,14 @@
       sizes[3]=Math.max(sizes[3],width(progress(item.progress))+width(progress(item.blocker)));
       sourceSize=Math.max(sourceSize,width(item.source));
     });
-    var date={value:options.editableProgress?20:Math.min(sizes[2]+3,18),unit:'ch'},prefix=[];
+    var date={value:options.actualDate?(options.editableDue?20:15):(options.editableProgress?20:Math.min(sizes[2]+3,18)),unit:'ch'},prefix=[];
+    var actual=options.actualDate?{value:20,unit:'ch'}:null;
     if(options.sequence)prefix.push({value:6,unit:'ch',cap:7});
     if(options.source)prefix.push({value:2*Math.sqrt(sourceSize)+1,unit:'em',cap:18});
     function fixed(spec,part){var value=(spec.value*part).toFixed(3)+spec.unit;return spec.cap?'min('+value+', '+(spec.cap*part).toFixed(3)+'cqw)':value;}
     var nameWeight=Math.log2(1+sizes[1]),progressWeight=Math.log2(1+Math.max(1,sizes[3])),share=nameWeight/(nameWeight+progressWeight);
     if(options.balanceProgress && (sizes[3] || options.editableProgress))share=Math.min(.65,Math.max(.35,share));
-    var moduleWeight=Math.log2(1+sizes[0]),moduleShare=moduleWeight/(moduleWeight+nameWeight+progressWeight),metadata=prefix.concat([date]);
+    var moduleWeight=Math.log2(1+sizes[0]),moduleShare=moduleWeight/(moduleWeight+nameWeight+progressWeight),metadata=prefix.concat(actual?[date,actual]:[date]);
     function available(part){return 'calc('+(100*part).toFixed(3)+'cqw'+metadata.map(function(spec){return ' - '+fixed(spec,part);}).join('')+')';}
     function moduleWidth(part){
       var content=((sizes[0]+1.5)*part).toFixed(3)+'em', room=available(moduleShare*part);
@@ -91,7 +92,7 @@
         : 'min('+content+', '+room+')';
     }
     function narrativeWidth(part){return 'calc('+available(part)+' - '+moduleWidth(part)+')';}
-    return prefix.map(function(spec){return fixed(spec,1);}).concat([moduleWidth(1),narrativeWidth(share),fixed(date,1),narrativeWidth(1-share)]);
+    return prefix.map(function(spec){return fixed(spec,1);}).concat([moduleWidth(1),narrativeWidth(share),fixed(date,1),narrativeWidth(1-share)],actual?[fixed(actual,1)]:[]);
   }
   function contentColumns(items,options){return '<colgroup>'+columnWidths(items,options).map(function(value){return '<col style="width:'+value+'">';}).join('')+'</colgroup>';}
   // These notices explain source wording, rather than deciding completion or approval.

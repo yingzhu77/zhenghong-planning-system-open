@@ -14,6 +14,10 @@ function calendarDate(year, month, day) {
     && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : '';
 }
 
+export function shanghaiDate(timestamp = Date.now()) {
+  return new Date(new Date(timestamp).getTime() + 8 * 3600000).toISOString().slice(0, 10);
+}
+
 export function validProgressDate(value, latest) {
   return typeof value === 'string' && value === calendarDate(...value.split('-')) && Boolean(value) && value <= latest;
 }
@@ -37,7 +41,7 @@ function explicitDate(text, reportedOn) {
 
 function compact(value) { return String(value ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]+/g, ''); }
 
-export function recognizeProgress({ subject, progress, blocker, effectiveDue, reportedOn }) {
+export function recognizeProgress({ subject, progress, blocker, effectiveDue, reportedOn, actualDate }) {
   const feedback = compact(progress);
   if (!feedback) return { status: 'not_reported' };
   const clauses = String(progress).normalize('NFKC').split(/[\n。;；,，!！]+/).map(compact).filter(Boolean);
@@ -58,6 +62,11 @@ export function recognizeProgress({ subject, progress, blocker, effectiveDue, re
     }
   }
   if (!completed) return { status: 'unclear' };
+  if (actualDate) {
+    if (!validProgressDate(actualDate, reportedOn) || invalidDate || [...dates].some(date => date !== actualDate))
+      return { status: 'date_conflict' };
+    return { status: progressDateStatus(actualDate, effectiveDue), completedOn: actualDate };
+  }
   if (invalidDate || dates.size > 1) return { status: 'unclear' };
   if (!dates.size) return { status: 'awaiting_date' };
   const [completedOn] = dates;
@@ -75,7 +84,7 @@ export function reportProgressEntries(report) {
     const planId = Array.isArray(biz.monthly_plan_ids) && biz.monthly_plan_ids.includes(item.monthly_plan_id)
       ? item.monthly_plan_id : biz.monthly_plan_id;
     const key = planId ? `monthly:${projectId}:${planId}:${item.source_id}` : `plan:${projectId}:${reportId}:items:${item.source_id}`;
-    entries.push({key, ownerId:authorId, subject:item.name, progress:item.prog, blocker:item.blocker, effectiveDue:item.due});
+    entries.push({key, ownerId:authorId, isPlanItem:true, subject:item.name, progress:item.prog, blocker:item.blocker, effectiveDue:item.due, actualDate:item.actual_completion_date});
   }
   for (const node of rows(biz?.nodes)) {
     if (!node.name?.trim?.()) continue;

@@ -4,8 +4,8 @@
   var cfg, S, identity, sessionIdentity, generation = 0, data = null, dataKey = '', catalog = null;
   var filters = null, busy = false, error = '', pending = null;
   var organization = null, search = '', openDivisions = new Set();
-  var COUNT = ['completed', 'on_time', 'late', 'undetermined', 'pending', 'extension_requested', 'extension_approved'];
-  var HEAD = ['已审完成', '按时完成', '延期完成', '无法判定', '完成待审', '延期申请', '延期批准'];
+  var COUNT = ['completed', 'on_time', 'late', 'incomplete', 'undetermined', 'pending', 'extension_requested', 'extension_approved'];
+  var HEAD = ['已审完成', '按时完成', '延期完成', '填报未完成', '无法判定', '完成待审', '延期申请', '延期批准'];
 
   function shanghaiToday() {
     var parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
@@ -170,7 +170,7 @@
       return (!organization || (person.division || '')===organization[0] && (!organization[1] || person.team===organization[1]))
         && (!needle || String(person.name || '').toLocaleLowerCase().includes(needle));
     }).sort(directoryOrder);
-    var metrics=[['completed','已审完成'],['on_time','按时完成'],['late','延期完成'],['undetermined','无法判定']];
+    var metrics=[['completed','已审完成'],['on_time','按时完成'],['late','延期完成'],['incomplete','填报未完成'],['undetermined','无法判定']];
     var scopeLabel=organization ? [organization[0] || '未归类',organization[1]].filter(Boolean).join('／') : '全部人员';
     return '<p class="completion-statistics-range" role="status"><b>' + esc(current.range.start) + ' 至 ' + esc(current.range.end)
       + '</b> · ' + esc(scopeLabel) + (needle ? ' · 姓名包含“' + esc(search.trim()) + '”' : '')
@@ -186,7 +186,7 @@
           + '<small>' + esc(organizationLabel(person) || '未归类') + '</small></td>'
           + '<td data-label="专业／模块">' + esc(person.discipline || person.biz_line || '—') + '</td>'
           + cells(person.counts) + '<td>' + categoryDetails(person) + '</td></tr>';
-      }).join('') : '<tr><td colspan="10" class="empty">当前筛选下没有符合条件的员工。</td></tr>') + '</tbody></table></div>'
+      }).join('') : '<tr><td colspan="'+(HEAD.length+3)+'" class="empty">当前筛选下没有符合条件的员工。</td></tr>') + '</tbody></table></div>'
       + '<p class="muted completion-statistics-footnote">延期申请和批准按申请日期统计。完成待审、退回、撤回、重开及来源待核实均不计入已审完成。</p>';
   }
   function pageHtml() {
@@ -195,7 +195,7 @@
     var wanted = key();
     var current = data && dataKey === wanted ? data : null, menus = catalog || {};
     var html = '<section class="card completion-statistics"><div class="cardhd"><h3>员工事项完成统计</h3><button type="button" class="btn" onclick="CompletionStatistics.refresh()"' + (busy ? ' disabled' : '') + '>刷新统计</button></div>'
-      + '<details class="notice completion-statistics-explain"><summary>统计口径</summary><p>按实际完成日期归入所选区间，审核通过且来源仍有效的事项计入已审完成。协调事项由发起人审核，其他事项按原审核权限办理。按申请时保存的执行截止时间区分按时／延期；无有效截止日期单列无法判定。延期批准单独统计，事项继续办理。</p></details>'
+      + '<details class="notice completion-statistics-explain"><summary>统计口径</summary><p>按实际完成日期归入所选区间，审核通过且来源仍有效的事项计入已审完成。协调事项由发起人审核，其他事项按原审核权限办理。按申请时保存的执行截止时间区分按时／延期；无有效截止日期单列无法判定。延期批准单独统计，事项继续办理。「填报未完成」取所选报告周内同一计划事项的最新正式反馈，只计明确未完成且当前未销项的事项。</p></details>'
       + '<div class="completion-statistics-period"><button type="button" class="btn" onclick="CompletionStatistics.period(\'week\')">本周</button><button type="button" class="btn" onclick="CompletionStatistics.period(\'month\')">本月</button><span class="muted">北京时间，含起止日</span></div>'
       + '<div class="completion-statistics-filters">'
       + '<label>开始日期<input type="date" value="' + esc(filters.start) + '" onchange="CompletionStatistics.filter(\'start\',this.value)"></label>'

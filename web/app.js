@@ -1958,6 +1958,8 @@
       var m = document.getElementById('bi_mod_' + i), nm = document.getElementById('bi_nm_' + i);
       var du = document.getElementById('bi_due_' + i), pg = document.getElementById('bi_pg_' + i);
       if (m) r.mod = m.value; if (nm) r.name = nm.value; if (du) r.due = du.value; if (pg) r.prog = pg.value;
+      var actual=document.getElementById('bi_actual_'+i);
+      if(actual)r.actual_completion_date=actual.value;
       var blocker=document.getElementById('bi_blocker_'+i);if(blocker)r.blocker=blocker.value;
     });
     (S.bizHand || []).forEach(function (r, i) {
@@ -2007,6 +2009,23 @@
     if(!(scope?scope.project_ids:[pid]).every(function(id){return members.has(id);}))return null;
     return {project_id:pid,line:line,report_scope_id:scope?scope.id:null,project_name:scope?scope.name:project.name,
       projectNames:scope?Object.fromEntries(scope.project_ids.map(function(id){return [id,projName(id)];})):null};
+  }
+  function filingProject(item, projectId, scope) {
+    if (!scope) return { name:projName(projectId) };
+    var ids=scope.project_ids;
+    if (ids.includes(item.project_id)) return { name:projName(item.project_id) };
+    var projects=ids.map(function(id){return {id:id,name:projName(id)};});
+    var normalize=function(value){return String(value || '').normalize('NFKC').replace(/\s+/g,'');};
+    var text=[normalize(item.mod),normalize(item.name)];
+    var matches=projects.filter(function(project){
+      var name=normalize(project.name);
+      return name && name!==project.id && text.some(function(value){return value.includes(name);});
+    });
+    return matches.length===1 ? {name:matches[0].name} : {name:scope.name || projName(projectId),pending:true};
+  }
+  function filingProjectCell(item, projectId, scope) {
+    var project=filingProject(item,projectId,scope);
+    return esc(project.name)+(project.pending?'<small class="filing-project-note">分期待核对</small>':'');
   }
   function weeklyCollaborationScope() {
     return weeklyCollaborationTarget(S.pmProject,S.pmLine,S.pmReportScope);
@@ -2418,9 +2437,12 @@
         renderShell(true);
       },
       openReference:function(){return App.openReportReference();},
+      projectCell:isCom(scope.project_id)?null:function(item){return filingProjectCell(item,scope.project_id,S.pmReportScope);},
+      projectName:function(item){return filingProject(item,scope.project_id,S.pmReportScope).name;},
+      today:todayISO,
       planWidths:function(items,hasSource){
         return window.MonthlySummaries && window.MonthlySummaries.columnWidths(samplePlanRows(items),
-          {source:hasSource,balanceProgress:true,editableProgress:true});
+          {source:hasSource,sequence:true,actualDate:true,balanceProgress:true,editableProgress:true});
       },
       formatTime:fmtTime,
       itemAction:function(item,plan,state){
@@ -2507,12 +2529,12 @@
       +form;
   }
 
-  function planEntryWidths(items) {
-    return window.MonthlySummaries && window.MonthlySummaries.columnWidths(items,{balanceProgress:true,editableProgress:true});
-  }
   function planEntrySizing(items) {
-    var widths=planEntryWidths(items);
-    return widths?['module','content','date','progress'].map(function(column,index){
+    var withProject=!isCom(S.pmProject);
+    var widths=window.MonthlySummaries && window.MonthlySummaries.columnWidths(items,{
+      source:withProject,sequence:true,actualDate:true,editableDue:true,balanceProgress:true,editableProgress:true
+    });
+    return widths?['sequence'].concat(withProject?['project']:[],['module','content','date','progress','actual']).map(function(column,index){
       return '--entry-col-'+column+':'+widths[index];
     }).join(';'):'';
   }
@@ -2524,12 +2546,12 @@
   }
   function sizeEditedPlanTable(table,editedRow) {
     if(!table.isConnected || !window.MonthlySummaries)return;
-    function field(row,index) {
-      var cell=row.cells[index], input=cell.querySelector('textarea[data-rich],input');
-      return input?input.value:cell.textContent;
+    function field(row,label) {
+      var cell=row.querySelector('[data-label="'+label+'"]'), input=cell?.querySelector('textarea[data-rich],input');
+      return input?input.value:cell?.textContent;
     }
-    var items=samplePlanRows(table.tBodies[0].rows,editedRow).filter(function(row){return row.cells.length===4;}).map(function(row){
-      return {mod:field(row,0),name:field(row,1),due:field(row,2),progress:field(row,3)};
+    var items=samplePlanRows(table.tBodies[0].rows,editedRow).filter(function(row){return row.hasAttribute('data-row');}).map(function(row){
+      return {mod:field(row,'模块'),name:field(row,'事项'),due:field(row,'计划完成时间'),progress:field(row,'当周进展'),source:field(row,'项目')};
     });
     var sizing=planEntrySizing(items);
     if(sizing && sizing!==table.getAttribute('style'))table.setAttribute('style',sizing);
@@ -2561,21 +2583,24 @@
     var separateMonthEditor=!!S.pmReportScope && !(window.MonthlyPlans && window.MonthlyPlans.inlineCurrent());
     var itemRows = (S.bizItems || []).map(function (r, i) {
       mergePlanProgress(r);
-      return '<tr data-row><td data-label="模块">'+(monthLocked?richItem(r,'mod'):'<input data-rich id="bi_mod_'+i+'" value="'+esc(r.mod || '')+'" placeholder="工作类别">')+'</td>'
+      return '<tr data-row><td class="filing-sequence" data-label="序号">'+(i+1)+'</td>'
+        +(!commercial?'<td class="filing-project" data-label="项目">'+filingProjectCell(r,pid,S.pmReportScope)+'</td>':'')
+        +'<td class="filing-module" data-label="模块">'+(monthLocked?richItem(r,'mod',S.pmLine===LINE_ALL?'':S.pmLine):'<input data-rich id="bi_mod_'+i+'" value="'+esc(r.mod || '')+'" placeholder="'+esc(S.pmLine===LINE_ALL?'工作类别':S.pmLine)+'">')+'</td>'
         +'<td data-label="事项">'+(monthLocked?richItem(r,'name'):'<textarea rows="2" data-grow data-rich id="bi_nm_'+i+'" oninput="App.grow(this)" placeholder="事项：可交付的结果">'+esc(r.name || '')+'</textarea>')+'</td>'
-        +'<td data-label="完成时间">'+(monthLocked?esc(sd(r.due)):'<input type="date" aria-label="事项完成时间" id="bi_due_'+i+'" value="'+esc(dstr(r.due))+'">')+'</td>'
+        +'<td class="filing-due" data-label="计划完成时间">'+(monthLocked?esc(sd(r.due)):'<input type="date" aria-label="事项计划完成时间" id="bi_due_'+i+'" value="'+esc(dstr(r.due))+'">')+'</td>'
         +'<td data-label="当周进展"><textarea rows="2" data-grow data-rich id="bi_pg_'+i+'" oninput="App.grow(this)" placeholder="填写本周进展、结果或遇到的问题">'+esc(r.prog || '')+'</textarea>'
         +'<div class="plan-item-actions">'+planItemActionHtml(r)+'</div>'
-        +(!monthLocked?'<button type="button" class="rowdel" title="移除这一行" onclick="App.delBizItem('+i+')">✕</button>':'')+'</td></tr>';
+        +(!monthLocked?'<button type="button" class="rowdel" title="移除这一行" onclick="App.delBizItem('+i+')">✕</button>':'')+'</td>'
+        +'<td class="filing-actual" data-label="实际完成时间"><input type="date" id="bi_actual_'+i+'" aria-label="第'+(i+1)+'项实际完成时间" max="'+todayISO()+'" value="'+esc(r.actual_completion_date || '')+'"></td></tr>';
     }).join('');
-    if(!itemRows)itemRows='<tr><td colspan="4" class="empty">添加本月计划事项。确认后计划列固定。</td></tr>';
+    if(!itemRows)itemRows='<tr><td colspan="'+(commercial?6:7)+'" class="empty">添加本月计划事项。确认后计划列固定。</td></tr>';
     var coordHtml = S.coordRows.map(function (r, i) {
       return '<div class="nextitem plan-coord-row" data-row><select id="co_who_' + i + '" aria-label="协调对象">' + orgOptions(r) + '</select>'
         + '<textarea rows="1" data-grow data-rich id="co_what_' + i + '" oninput="App.grow(this)" placeholder="需要对方做什么">' + esc(r.what || '') + '</textarea>'
         + '<input type="date" aria-label="协调最晚时间" id="co_by_' + i + '" value="' + esc(dstr(r.by)) + '"></div>';
     }).join('');
     var itemSizing=window.MonthlySummaries && planEntrySizing(samplePlanRows(S.bizItems || []).map(function(item){
-      return {mod:item.mod,name:item.name,due:item.due,progress:item.prog,blocker:item.blocker};
+      return {mod:item.mod,name:item.name,due:item.due,progress:item.prog,blocker:item.blocker,source:commercial?'':filingProject(item,pid,S.pmReportScope).name};
     }));
     var dueList = [];
     (S.bizNodes || []).forEach(function (r) {
@@ -2657,7 +2682,9 @@
       + (window.MonthlyPlans && separateMonthEditor?window.MonthlyPlans.plannerHtml():'')
       + (separateMonthEditor?'<h4 class="subh">'+(professionalPMScope()?'本周专业进展 · '+esc(S.pmLine):'本周综合进展 · 保留原统一填报')+'</h4>':'')
       + '<div class="tablewrap report3-monthly-wrap"><table class="plan-form-table report3-monthly-table"'+(itemSizing?' style="'+esc(itemSizing)+'"':'')
-      +'><thead><tr><th>模块</th><th>事项</th><th>完成时间</th><th>当周进展</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>'
+      +'><thead><tr><th scope="col" class="filing-sequence">序号</th>'+(commercial?'':'<th scope="col" class="filing-project">项目</th>')
+      +'<th scope="col" class="filing-module">模块</th><th scope="col" class="filing-content">事项</th><th scope="col" class="filing-due">计划完成时间</th>'
+      +'<th scope="col" class="filing-progress">当周进展</th><th scope="col" class="filing-actual">实际完成时间</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>'
       + (!monthLocked?'<div class="plan-row-actions"><button type="button" class="btn ghost sm" onclick="App.addBizItem()">＋ 增加事项</button></div>':'')+'</section>'
       + (window.MonthlyPlans && !separateMonthEditor?window.MonthlyPlans.plannerHtml():'')
       + '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>三、需要协调事项</h3></div>' + '<p class="muted">提交本期周报后，送达协调对象。</p>' + coordHtml
@@ -2992,6 +3019,10 @@
     return '<div class="muted">'+esc(r.report_scope_id?'统一范围报告':projName(r.project_id)+' · 原项目报告')+'</div><div style="margin-top:7px"><button class="btn ghost sm" onclick="App.showReportHistory(' + Number(r.id) + ')">查看内容与版本（'
       + ((Array.isArray(r.history) ? r.history.length : 0) + 1) + '）</button></div>';
   }
+  function itemActualDate(report, item) {
+    var key=reportProgressSourceKey(report,'items',item);
+    return item.actual_completion_date || report.progress_recognition?.find(function(row){return row.source_key===key;})?.completed_on || '';
+  }
   function reportSnapshotHtml(r, options) {
     if (window.ZHRichText) window.ZHRichText.attach(r);
     function section(title, content) { return '<h4 class="subh">' + title + '</h4><div class="revision-content">' + (content || '<span class="muted">未填写</span>') + '</div>'; }
@@ -3000,17 +3031,18 @@
       + ' · 保存时间：' + esc(fmtTime(r.updated_at || r.submitted_at)) + '</div>';
     if(r.report_scope_id)html+='<p class="notice" data-report-scope="'+esc(r.report_scope_id)+'">统一范围报告：'+esc(reportScopeTitle(r))+' · 成员项目：'
       +esc((r.scope_project_ids || []).map(projName).join('、'))+'。本页显示原保存的整组内容，各事项按原记录标明来源。</p>';
-    if (isCom(r.project_id) || bizOf(r).form_version === 2) {
+    if (isCom(r.project_id) || bizOf(r).form_version === 2 || bizOf(r).weekly_collaboration) {
       html += section('本月核心节点', list(nodesOf(r), function (n) {
         return richItem(n, 'name') + reportItemSourceHtml(r,n) + ' · 计划：' + esc(sd(n.plan)) + '<br>进展：' + richItem(n, 'prog', n.prog || '未填写');
       }));
       html += section('当月计划事项', options && options.reference
-        ? '<table class="report-reference-table"><thead><tr><th>模块</th><th>事项</th><th>完成时间</th><th>当周进展</th></tr></thead><tbody>'+itemsOf(r).map(function(x){
-          return '<tr><td data-label="模块">'+richItem(x,'mod')+'</td><td data-label="事项">'+richItem(x,'name')+reportItemSourceHtml(r,x)+'</td>'
-            +'<td data-label="完成时间">'+esc(sd(x.due))+'</td><td data-label="当周进展">'+richItem(x,'prog',x.prog || '未填写')+(x.blocker?'<br>遇到卡点：'+richItem(x,'blocker'):'')+'</td></tr>';
+        ? '<table class="report-reference-table"><thead><tr><th>序号</th><th>模块</th><th>事项</th><th>计划完成时间</th><th>当周进展</th><th>实际完成时间</th></tr></thead><tbody>'+itemsOf(r).map(function(x,i){
+          return '<tr><td data-label="序号">'+(i+1)+'</td><td data-label="模块">'+richItem(x,'mod')+'</td><td data-label="事项">'+richItem(x,'name')+reportItemSourceHtml(r,x)+'</td>'
+            +'<td data-label="计划完成时间">'+esc(sd(x.due))+'</td><td data-label="当周进展">'+richItem(x,'prog',x.prog || '未填写')+(x.blocker?'<br>遇到卡点：'+richItem(x,'blocker'):'')
+            +'</td><td data-label="实际完成时间">'+esc(sd(itemActualDate(r,x)))+'</td></tr>';
         }).join('')+'</tbody></table>'
         : list(itemsOf(r), function (x) {
-        return richItem(x, 'name') + reportItemSourceHtml(r,x) + ' · ' + richItem(x,'mod') + ' · 完成时间：' + esc(sd(x.due)) + '<br>进展：' + richItem(x, 'prog', x.prog || '未填写')+(x.blocker?'<br>遇到卡点：'+richItem(x,'blocker'):'');
+        return richItem(x, 'name') + reportItemSourceHtml(r,x) + ' · ' + richItem(x,'mod') + ' · 计划完成时间：' + esc(sd(x.due)) + (itemActualDate(r,x)?' · 实际完成时间：'+esc(sd(itemActualDate(r,x))):'') + '<br>进展：' + richItem(x, 'prog', x.prog || '未填写')+(x.blocker?'<br>遇到卡点：'+richItem(x,'blocker'):'');
       }));
       html += section('工作面移交', list(handoverOf(r), function (x) { return richItem(x, 'what') + reportItemSourceHtml(r,x) + ' → ' + esc(x.to || '未指定') + ' · ' + esc(sd(x.due)); }));
       if(!isCom(r.project_id)){
@@ -3689,11 +3721,12 @@
       var recognition=r.progress_recognition?.length && window.CompletionReview?.reportedStatus?.(reportProgressSourceKey(r,'items',item),
         {owner_id:r.author_id,report:r,readOnly:r.author_id!==S.uid || S.view!=='professionalOverview'});
       rows.push((withSource?[overviewActualSource(r,item)]:[]).concat([String(rows.length+1),module,richItem(item,'name','未命名计划事项')+overviewRowSource(r,reports.length>1),
-        esc(sd(item.due)),(item.prog?richItem(item,'prog'):r._monthly_preview?'<span class="overview-empty" title="月计划已确认，本周尚未提交">本周未提交</span>':overviewEmpty('未填写'))+(recognition?'<div>'+recognition+'</div>':'')+(item.blocker?'<div class="plan-blocker"><b>遇到卡点：</b>'+richItem(item,'blocker')+'</div>':'')]));
+        esc(sd(item.due)),(item.prog?richItem(item,'prog'):r._monthly_preview?'<span class="overview-empty" title="月计划已确认，本周尚未提交">本周未提交</span>':overviewEmpty('未填写'))+(recognition?'<div>'+recognition+'</div>':'')+(item.blocker?'<div class="plan-blocker"><b>遇到卡点：</b>'+richItem(item,'blocker')+'</div>':''),
+        esc(sd(itemActualDate(r,item)))]));
     });
-    var widths=summaries && summaries.columnWidths?summaries.columnWidths(layoutItems,{sequence:true,source:withSource,balanceProgress:true}):null;
+    var widths=summaries && summaries.columnWidths?summaries.columnWidths(layoutItems,{sequence:true,source:withSource,actualDate:true,balanceProgress:true}):null;
     if(widths && withSource)widths=[widths[1],widths[0]].concat(widths.slice(2));
-    return overviewTable('plans',(withSource?[['实际项目／分期','source']]:[]).concat([['序号','seq'],['模块或类别','module'],['事项内容','content'],['完成时间','date'],['完成情况及本周计划','progress']]),
+    return overviewTable('plans',(withSource?[['实际项目／分期','source']]:[]).concat([['序号','seq'],['模块或类别','module'],['事项内容','content'],['计划完成时间','date'],['完成情况及本周计划','progress'],['实际完成时间','date']]),
       rows,'暂无当月计划',widths,summaries && summaries.moduleRowSpans(modules,sources));
   }
   function overviewCoordHtml(reports,_pid,_line,commercial) {
@@ -6103,7 +6136,7 @@
         coord_items:coords,self_speed:com ? null : spSelf,self_effect:com ? null : prior.self_effect || null,
         biz:Object.assign({},prior.biz || {},window.MonthlyPlans?window.MonthlyPlans.metadata():{},{form_version:2,
           nodes:nodes.map(function (x) {if(!x.source_id)x.source_id=reporterSourceId();return richCopy(x,{project_id:x.project_id,milestone_id:x.milestone_id,source_id:x.source_id,name:x.name.trim(),plan:x.plan || '',forecast:com ? '' : x.forecast || '',prog:(x.prog || '').trim(),is_key:!!x.is_key,custom:!!x.custom});}),
-          items:items.map(function (x) {if(!x.source_id)x.source_id=reporterSourceId();return richCopy(x,{project_id:x.project_id,monthly_plan_id:x.monthly_plan_id,source_id:x.source_id,mod:(x.mod || '').trim(),name:x.name.trim(),due:x.due || '',prog:(x.prog || '').trim(),blocker:(x.blocker || '').trim()});}),
+          items:items.map(function (x) {if(!x.source_id)x.source_id=reporterSourceId();return richCopy(x,{project_id:x.project_id,monthly_plan_id:x.monthly_plan_id,source_id:x.source_id,mod:(x.mod || '').trim(),name:x.name.trim(),due:x.due || '',prog:(x.prog || '').trim(),blocker:(x.blocker || '').trim(),actual_completion_date:x.actual_completion_date || ''});}),
           handover:hand.map(function (x) {return richCopy(x,{project_id:x.project_id,source_id:x.source_id || reporterSourceId(),what:x.what.trim(),to:(x.to || '').trim(),due:x.due || ''});}),
           followups:followups,attachments:attachmentIds}),
         updated_at:new Date().toISOString()

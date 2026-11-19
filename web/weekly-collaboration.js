@@ -33,7 +33,7 @@
       const result = await response.json();
       if (!response.ok || result.error) {
         const message = result.error && result.error.message;
-        throw Object.assign(new Error(message || '服务器未能完成请求。'), {status:response.status});
+        throw Object.assign(new Error(message || '服务器未能完成请求。'), {status:response.status, code:result.error?.code});
       }
       return result.data;
     } finally {
@@ -62,10 +62,10 @@
     return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
   }
 
-  function planField(plan, field, item, index) {
+  function planField(plan, field, item, index, fallback = '—') {
     const path = 'items.' + index + '.' + field;
     const doc = plan.rich_text?.fields?.[path] || item.rich_text?.fields?.[field];
-    return doc && global.ZHRichText ? global.ZHRichText.render(doc) : esc(item[field] || '—');
+    return doc && global.ZHRichText ? global.ZHRichText.render(doc) : esc(item[field] || fallback);
   }
 
   function settings(root, config) {
@@ -638,23 +638,26 @@
     }
 
     renderTable(items, progress, rowHtml) {
-      const hasSource=!!this.target.report_scope_id;
-      const labels=(hasSource?['实际项目／分期']:[]).concat(['模块','事项','完成时间'],progress?['当周进展']:[]);
+      const hasProject=!!this.config.projectCell;
+      const labels=['序号'].concat(hasProject?['项目']:[],['模块','事项','计划完成时间'],progress?['当周进展','实际完成时间']:[]);
       return '<div class="tablewrap collaboration-tablewrap report3-monthly-wrap"><table class="plan-form-table collaboration-table">'
-        +'<colgroup>'+(hasSource?'<col class="collaboration-project">':'')+'<col class="collaboration-module"><col class="collaboration-task">'
-        +'<col class="collaboration-date">'+(progress?'<col class="collaboration-progress">':'')+'</colgroup>'
+        +'<colgroup><col class="collaboration-sequence">'+(hasProject?'<col class="collaboration-project">':'')
+        +'<col class="collaboration-module"><col class="collaboration-task"><col class="collaboration-date">'
+        +(progress?'<col class="collaboration-progress"><col class="collaboration-actual">':'')+'</colgroup>'
         +'<thead><tr>'+labels.map(label=>'<th scope="col">'+label+'</th>').join('')+'</tr></thead><tbody>'
         +(items.length?items.map(rowHtml).join(''):'<tr class="collaboration-empty-row"><td colspan="'+labels.length+'">暂无事项。</td></tr>')
         +'</tbody></table></div>';
     }
 
     itemColumns(plan,item,index,editable,supplemental=false) {
-      const names=this.config.scope.projectNames || {};
-      return (this.target.report_scope_id?'<td data-label="实际项目／分期"><div>'+esc(names[item.project_id] || '未明确')+'</div></td>':'')
-        +'<td data-label="模块"><div>'+planField(plan,'mod',item,index)+'</div></td><td data-label="事项"><div>'+planField(plan,'name',item,index)
+      const project=this.config.projectCell;
+      return '<td class="filing-sequence" data-label="序号">'+(index+1)+'</td>'
+        +(project?'<td class="filing-project" data-label="项目">'+project(item)+'</td>':'')
+        +'<td class="filing-module" data-label="模块"><div>'+planField(plan,'mod',item,index,this.target.line)+'</div></td>'
+        +'<td data-label="事项"><div>'+planField(plan,'name',item,index)
         +(supplemental?'<br><small class="muted">本周新增</small>':'')
         +'</div>'+(editable?'<button type="button" class="btn ghost sm collaboration-edit-item" data-edit-item="'+esc(item.source_id)+'">修改事项</button>':'')
-        +'</td><td data-label="完成时间"><div>'+esc(item.due || '—')+'</div></td>';
+        +'</td><td class="filing-due" data-label="计划完成时间"><div>'+esc(item.due || '—')+'</div></td>';
     }
 
     itemActions(item,plan) {
@@ -670,10 +673,16 @@
       const fields={};
       for(const [key,value] of Object.entries(report.rich_text?.fields || {}))if(key.startsWith('biz.items.'))fields[key.slice(4)]=value;
       const plan={rich_text:{fields}};
+      const actualDates=new Map((report.progress_recognition || []).map(row=>[row.source_key,row.completed_on]));
+      const shownDate=item=>{
+        const planId=item.monthly_plan_id || report.biz?.monthly_plan_id;
+        const key=planId?'monthly:'+report.project_id+':'+planId+':'+item.source_id:'plan:'+report.project_id+':'+report.id+':items:'+item.source_id;
+        return item.actual_completion_date || actualDates.get(key) || '—';
+      };
       this.table.innerHTML=this.renderTable(items,true,(item,index)=>'<tr>'+this.itemColumns(plan,item,index,false)
         +'<td data-label="当周进展"><div class="collaboration-saved-progress">'+planField(plan,'prog',item,index)+'</div>'
         +(item.blocker?'<div class="collaboration-saved-blocker">卡点 '+planField(plan,'blocker',item,index)+'</div>':'')
-        +this.itemActions(item,plan)+'</td></tr>');
+        +this.itemActions(item,plan)+'</td><td class="filing-actual" data-label="实际完成时间">'+esc(shownDate(item))+'</td></tr>');
     }
 
     showNextMonth(plan) {
@@ -691,10 +700,9 @@
     resizePlanTable() {
       const items=this.state?.plan?.items || this.state?.report?.biz?.items;
       if(!items || !this.config.planWidths)return;
-      const names=this.config.scope.projectNames || {};
-      const widths=this.config.planWidths(items.map(item=>({...item,source:names[item.project_id],
+      const widths=this.config.planWidths(items.map(item=>({...item,source:this.config.projectCell?this.config.projectName(item):undefined,
         progress:this.editors.get(item.source_id+':prog')?.text.toString() ?? item.prog,
-        blocker:this.editors.get(item.source_id+':blocker')?.text.toString() ?? item.blocker})),!!this.target.report_scope_id);
+        blocker:this.editors.get(item.source_id+':blocker')?.text.toString() ?? item.blocker})),!!this.config.projectCell);
       if(widths)this.table.querySelectorAll('col').forEach((col,index)=>{
         if(widths[index] && col.style.width!==widths[index])col.style.width=widths[index];
       });
@@ -722,7 +730,7 @@
       if (!this.vendor || !global.Quill) throw new Error('协同编辑组件未就绪。');
       const {Y, QuillBinding} = this.vendor;
       const items = Array.isArray(plan.items) ? plan.items : [];
-      this.loadQueue(new Set(items.flatMap(item => [item.source_id + ':prog', item.source_id + ':blocker'])));
+      this.loadQueue(new Set(items.flatMap(item => [item.source_id + ':prog', item.source_id + ':blocker', item.source_id + ':actual_date'])));
       const editorHtml=(item,field,label)=>'<div class="collaboration-cell" data-collaboration-cell="'
         +esc(item.source_id+':'+field)+'" data-editor-label="'+esc(item.name+' · '+label)
         +'"><div data-collaboration-editor></div><small data-collaboration-cell-presence></small></div>';
@@ -732,8 +740,23 @@
         return '<tr>'+this.itemColumns(plan,item,index,plan.unplanned || supplemental && plan.can_add_weekly_items,supplemental)
           +'<td data-label="当周进展">'+editorHtml(item,'prog','当周进展')
           +'<details class="collaboration-blocker"'+(cells[item.source_id+':blocker'] || openedBlockers.has(item.source_id+':blocker')?' open':'')+'><summary>卡点</summary>'
-          +editorHtml(item,'blocker','卡点')+'</details>'+this.itemActions(item,plan)+'</td></tr>';
+          +editorHtml(item,'blocker','卡点')+'</details>'+this.itemActions(item,plan)+'</td>'
+          +'<td class="filing-actual" data-label="实际完成时间"><input type="date" data-actual-date="'+esc(item.source_id+':actual_date')
+          +'" aria-label="第'+(index+1)+'项实际完成时间" max="'+esc(this.config.today())+'"></td></tr>';
       });
+      for (const input of this.table.querySelectorAll('[data-actual-date]')) {
+        input.addEventListener('change',()=>{
+          if (!this.canEdit() || !input.validity.valid) { input.reportValidity(); return; }
+          const previous_date=input.dataset.saved || '', actual_date=input.value;
+          if (previous_date===actual_date) return;
+          input.dataset.saved=actual_date;
+          this.queue.push({cell:input.dataset.actualDate,operation_id:uuid(),previous_date,actual_date});
+          this.storeQueue();
+          this.paint();
+          this.scheduleSend();
+        });
+        input.addEventListener('blur',()=>this.paint());
+      }
       for (const element of this.table.querySelectorAll('[data-collaboration-cell]')) {
         const cell = element.dataset.collaborationCell;
         const doc = new Y.Doc();
@@ -788,10 +811,13 @@
         if (!Array.isArray(records)) { unreadable = true; records = []; }
       } catch (_) { unreadable = true; }
       this.queue = records.filter(record => {
-        const valid = record && cells.has(record.cell) && typeof record.update === 'string' && record.update.length > 0
-          && typeof record.operation_id === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(record.operation_id);
-        if (valid) {
-          try { this.vendor.Y.decodeUpdate(decoded(record.update)); return true; } catch (_) {}
+        if (record && cells.has(record.cell) && typeof record.operation_id === 'string'
+          && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(record.operation_id)) {
+          if (record.cell.endsWith(':actual_date')) {
+            if ([record.actual_date,record.previous_date].every(date=>typeof date==='string' && /^(?:\d{4}-\d{2}-\d{2})?$/.test(date))) return true;
+          } else if (typeof record.update === 'string' && record.update.length > 0) {
+            try { this.vendor.Y.decodeUpdate(decoded(record.update)); return true; } catch (_) {}
+          }
         }
         unreadable = true;
         return false;
@@ -845,15 +871,23 @@
       this.storeQueue();
       const number = ++this.requestNumber;
       try {
-        const {cell, operation_id, update} = current;
-        const next = await this.request('change', {plan_id:this.planId, cell, operation_id, update}, this.controller.signal);
+        const {attempted,...change}=current;
+        const next = await this.request('change', {plan_id:this.planId,...change}, this.controller.signal);
         if (this.closed || this.revoked) return;
         this.queue.shift();
         this.storeQueue();
         this.accept(next, number);
       } catch (error) {
         if (this.closed) return;
-        if (error.status && error.status < 500 && ![401,403,429].includes(error.status)) {
+        if (error.code==='actual_completion_date_conflict') {
+          const localDate=this.queue.findLast(entry=>entry.cell===current.cell)?.actual_date;
+          this.queue=this.queue.filter(entry=>entry.cell!==current.cell);
+          this.storeQueue();
+          const input=this.table.querySelector('[data-actual-date="'+CSS.escape(current.cell)+'"]');
+          if (document.activeElement===input) input.blur();
+          this.notice=error.message+' 你选择的是'+(localDate || '清空日期')+'。';
+          this.reconnect();
+        } else if (error.status && error.status < 500 && ![401,403,429].includes(error.status)) {
           this.writeError = error.message;
           if (error.status === 409) this.connect();
         } else this.failed(error);
@@ -893,7 +927,7 @@
           const number=++this.requestNumber;
           this.accept(await this.request('open',{},this.controller.signal),number);
         }
-        if (this.closed || !this.state?.can_publish) return;
+        if (this.closed || !this.state?.can_publish || this.queue.length || this.sending) return;
         if (this.state.plan?.weekly_supplement_ids?.length
           && !global.confirm('提交后，新增事项将同步至本月计划。是否提交专业周报？')) return;
         const planRevision=this.state.plan?.revision;
@@ -979,8 +1013,13 @@
 
     async copyPending() {
       const cells = new Set(this.queue.map(entry => entry.cell));
-      const content = Array.from(this.editors).filter(([cell]) => cells.has(cell))
-        .map(([,editor]) => editor.element.dataset.editorLabel + '\n' + editor.text.toString()).join('\n\n');
+      const pending = Array.from(this.editors).filter(([cell]) => cells.has(cell))
+        .map(([,editor]) => editor.element.dataset.editorLabel + '\n' + editor.text.toString());
+      for (const input of this.table.querySelectorAll('[data-actual-date]')) {
+        const change=this.queue.findLast(entry=>entry.cell===input.dataset.actualDate);
+        if (change) pending.push(input.getAttribute('aria-label')+'\n'+(change.actual_date || '清空日期'));
+      }
+      const content=pending.join('\n\n');
       if (!content) return;
       try { await global.navigator.clipboard.writeText(content); this.config.notify('已复制未同步内容。'); }
       catch (_) {
@@ -1069,7 +1108,17 @@
       this.noticeElement.dataset.state = 'error';
       if (this.noticeElement.textContent !== notice) this.noticeElement.textContent = notice;
       this.retryButton.hidden = !(message || !this.online) || Boolean(this.revoked);
-      this.copyButton.hidden = !pending || !this.editors.size;
+      this.copyButton.hidden = !pending;
+      for (const input of this.table.querySelectorAll('[data-actual-date]')) {
+        const cell=input.dataset.actualDate;
+        input.disabled=!editable;
+        const change=this.queue.findLast(entry=>entry.cell===cell);
+        if (input.dataset.saved===undefined || document.activeElement!==input) {
+          const value=change?.actual_date ?? next?.cells?.[cell] ?? '';
+          if (input.value!==value) input.value=value;
+          input.dataset.saved=value;
+        }
+      }
       this.paintMonth();
       if (this.activeMonth === 'next' || !editable) for (const editor of this.editors.values()) editor.selection.hide();
       this.footer.hidden = this.activeMonth==='next' || !(next?.plan || next?.report);

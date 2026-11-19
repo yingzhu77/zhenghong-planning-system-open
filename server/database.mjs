@@ -7,7 +7,8 @@ import { resolveCompletionSource, reportCoordinationSourceItem } from './complet
 import { resolveReportScope } from './report-scopes.mjs';
 import { hasProjectReportingGrant, resolveWritableResidentialLine } from './report-lines.mjs';
 import { preserveSchemeMaster, sanitizeSchemeRows } from './scheme-protection.mjs';
-import { annotateReportProgress, completeFromReport } from './reported-completions.mjs';
+import { shanghaiDate, validProgressDate } from './progress-status.mjs';
+import { annotateReportProgress, completeFromReport, protectReportedCompletionDates } from './reported-completions.mjs';
 
 const fields = (text) => text.split(/\s+/).filter(Boolean);
 export const TABLES = Object.freeze({
@@ -500,14 +501,24 @@ export async function prepareMutation(client, user, request) {
         const seen = new Set();
         const scopedMonthlyItems = key === 'items' && !!(row.report_scope_id || existing?.report_scope_id)
           && Array.isArray(row.biz?.monthly_plan_ids) && row.biz.monthly_plan_ids.length > 0;
+        const identityFor = item => scopedMonthlyItems ? JSON.stringify([item.monthly_plan_id,item.source_id]) : item.source_id;
+        const latestDate = key === 'items' ? shanghaiDate() : null;
+        const priorDates = new Map(latestDate && Array.isArray(existing?.biz?.items) ? existing.biz.items
+          .filter(item => item?.actual_completion_date).map(item => [identityFor(item), item.actual_completion_date]) : []);
         parent[key]=parent[key].map(item=>{
           if (!item || typeof item!=='object' || Array.isArray(item)) throw new HttpError(400,label+'格式不正确');
           const sourceId=item.source_id || randomUUID();
-          const identity = scopedMonthlyItems ? JSON.stringify([item.monthly_plan_id,sourceId]) : sourceId;
+          const identity = identityFor({...item,source_id:sourceId});
           if (typeof sourceId!=='string' || !/^[A-Za-z0-9_-]{1,200}$/.test(sourceId) || seen.has(identity)) throw new HttpError(400,label+'标识重复或格式不正确');
-          seen.add(identity);return {...item,source_id:sourceId};
+          if (latestDate && item.actual_completion_date !== undefined && item.actual_completion_date !== ''
+            && !validProgressDate(item.actual_completion_date, latestDate))
+            throw new HttpError(400, '实际完成时间须为今天或之前的有效日期', 'invalid_actual_completion_date');
+          seen.add(identity);
+          const savedDate = item.actual_completion_date ?? priorDates.get(identity);
+          return {...item,source_id:sourceId,...(savedDate ? {actual_completion_date:savedDate} : {})};
         });
       }
+      if (Array.isArray(row.biz?.items) && existing) await protectReportedCompletionDates(client, existing, row);
       if (row.biz && Object.hasOwn(row.biz, 'followups')) validateReportFollowups(row.biz.followups);
       await validateReportMilestoneReferences(client, profile, project, row, existing, line);
       await validateReportSourceProjects(client, row, existing);

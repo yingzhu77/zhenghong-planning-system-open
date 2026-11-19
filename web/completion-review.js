@@ -128,7 +128,7 @@
   }
   function recognitionHtml(key, owner, found, allowDate) {
     if (!found) return '';
-    var label = { incomplete:'未完成', unclear:'进展待明确', awaiting_date:'已完成 · 待补日期',
+    var label = { incomplete:'未完成', unclear:'进展待明确', date_conflict:'实际完成时间与反馈日期不一致', awaiting_date:'已完成 · 待补日期',
       on_time:'完成情况待核对', late:'完成情况待核对', completed_without_deadline:'完成情况待核对' }[found.status];
     if (!label) return '';
     var html = '<span class="completion-badge completion-none">' + label + '</span>';

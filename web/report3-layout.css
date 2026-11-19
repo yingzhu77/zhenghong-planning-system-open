@@ -8,9 +8,17 @@
 .report3-monthly-wrap{container-type:inline-size}
 .planning-shell .report3-monthly-table{width:100%;table-layout:fixed}
 .planning-shell .report3-monthly-table>thead>tr>th,.planning-shell .report3-monthly-table>tbody>tr>td{padding:9px 10px;vertical-align:middle;overflow-wrap:anywhere}
-.report3-monthly-table th,.report3-monthly-table td[data-label="模块"],.report3-monthly-table td[data-label="完成时间"]{text-align:center}
-.report3-monthly-table th:nth-child(1){width:var(--entry-col-module,15%)}.report3-monthly-table th:nth-child(2){width:var(--entry-col-content,32%)}
-.report3-monthly-table th:nth-child(3){width:var(--entry-col-date,13%)}.report3-monthly-table th:nth-child(4){width:var(--entry-col-progress,40%)}
+.report3-monthly-table th,.filing-sequence,.filing-project,.filing-module,.filing-due,.filing-actual{text-align:center}
+.filing-sequence,.filing-due,.filing-actual{font-variant-numeric:tabular-nums}
+.filing-project-note{display:block;color:#596e89;font-size:.82em}
+.filing-actual input[type="date"]{width:100%;min-width:0;padding-inline:6px}
+.report3-monthly-table th.filing-sequence{width:var(--entry-col-sequence,6ch)}
+.report3-monthly-table th.filing-project{width:var(--entry-col-project,13%)}
+.report3-monthly-table th.filing-module{width:var(--entry-col-module,12%)}
+.report3-monthly-table th.filing-content{width:var(--entry-col-content,26%)}
+.report3-monthly-table th.filing-due{width:var(--entry-col-date,20ch)}
+.report3-monthly-table th.filing-progress{width:var(--entry-col-progress,30%)}
+.report3-monthly-table th.filing-actual{width:var(--entry-col-actual,20ch)}
 .monthly-next-plan .plan-form-table{width:100%;table-layout:fixed}
 .monthly-next-plan th:nth-child(1){width:20%}.monthly-next-plan th:nth-child(2){width:43%}
 .monthly-next-plan th:nth-child(3){width:25%}.monthly-next-plan th:nth-child(4){width:12%}

@@ -102,7 +102,7 @@
       { mod: 'items.' + index + '.mod', name: 'items.' + index + '.name' });
   }
   function rowFingerprint(item) {
-    return JSON.stringify([item.monthly_plan_id || '', item.project_id || '', item.source_id || '', item.mod || '', item.name || '', item.due || '', item.prog || '', item.blocker || '', item._rich || null]);
+    return JSON.stringify([item.monthly_plan_id || '', item.project_id || '', item.source_id || '', item.mod || '', item.name || '', item.due || '', item.prog || '', item.blocker || '', item.actual_completion_date || '', item._rich || null]);
   }
   function itemKey(item) { return item.monthly_plan_id ? JSON.stringify([item.monthly_plan_id, item.source_id || '']) : item.source_id; }
   function referenceToken(plans) { return JSON.stringify(plans.map(function(plan){return plan.id;}).slice().sort()); }
@@ -144,7 +144,7 @@
       var previous = S.bizItems || [], feedback = new Map(previous.map(function (row) { return [itemKey(row), row]; }));
       preserveUnmatched(previous, baseline);
       S.bizItems = baseline.map(function (row) { var saved = feedback.get(itemKey(row)) || {};
-        row.prog = saved.prog || ''; row.blocker = saved.blocker || ''; return copy(saved, row, {prog:'prog', blocker:'blocker'}); });
+        row.prog = saved.prog || ''; row.blocker = saved.blocker || ''; if (saved.actual_completion_date) row.actual_completion_date = saved.actual_completion_date; return copy(saved, row, {prog:'prog', blocker:'blocker'}); });
       return true;
     }
     var plan = current(), legacy = legacyReport();
@@ -157,7 +157,7 @@
       var row = legacy ? copy(legacy, { source_id: item.source_id, mod: item.mod || '', name: item.name || '', due: item.due || '' },
         { mod: 'biz.items.' + index + '.mod', name: 'biz.items.' + index + '.name' }) : planItem(plan, item, index);
       var saved = feedback.get(itemKey(item)) || (legacy ? item : {});
-      row.prog = saved.prog || ''; row.blocker = saved.blocker || '';
+      row.prog = saved.prog || ''; row.blocker = saved.blocker || ''; if (saved.actual_completion_date) row.actual_completion_date = saved.actual_completion_date;
       if (legacy && saved === item) return copy(legacy, row,
         { prog: 'biz.items.' + index + '.prog', blocker: 'biz.items.' + index + '.blocker' });
       return copy(saved, row, { prog: 'prog', blocker: 'blocker' });

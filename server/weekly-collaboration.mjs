@@ -11,6 +11,7 @@ import { validateReportAttachmentReferences } from './report-attachments.mjs';
 import { residentialDisciplinesForProject } from './report-lines.mjs';
 import { configuredReportScopes, resolveReportScope } from './report-scopes.mjs';
 import { validateRichText } from './rich-text.mjs';
+import { shanghaiDate, validProgressDate } from './progress-status.mjs';
 import { annotateReportProgress, completeFromReport } from './reported-completions.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -50,6 +51,8 @@ function validCell(plan, cell) {
   if (!plan || typeof cell !== 'string' || cell.length > 208) return false;
   return plan.items.some(item => cell === item.source_id + ':prog' || cell === item.source_id + ':blocker');
 }
+
+function isDateCell(cell) { return typeof cell === 'string' && cell.endsWith(':actual_date'); }
 
 function cellDelta(doc) {
   const text = doc.getText('content');
@@ -214,6 +217,8 @@ function reportFields(draft, plan, scoped) {
       result[field] = ops.map(op => op.insert).join('');
       if (ops.some(op => op.attributes)) fields['biz.items.' + index + '.' + field] = {ops};
     }
+    const actualDate = draft.cells[item.source_id + ':actual_date'];
+    if (actualDate) result.actual_completion_date = actualDate;
     return result;
   });
   return {items, fields};
@@ -719,8 +724,8 @@ export function createWeeklyCollaboration(pool) {
         if (index<0) fail(409,'只能修改尚未提交同步的本周新增事项。');
         if (action==='update') rows[index]=preserveItemFormat(item,rows[index]);
         else {
-          if (draft.cells[id+':prog'] || draft.cells[id+':blocker'])
-            fail(409,'该事项已有当周进展或卡点，不能删除。');
+          if (draft.cells[id+':prog'] || draft.cells[id+':blocker'] || draft.cells[id+':actual_date'])
+            fail(409,'该事项已有当周进展、卡点或实际完成时间，不能删除。');
           rows.splice(index,1);
         }
       }
@@ -792,7 +797,7 @@ export function createWeeklyCollaboration(pool) {
         if (action==='update') rows[index]=preserveItemFormat(item,rows[index]);
         else {
           const {used}=(await client.query('SELECT app_private.collaboration_monthly_item_in_use($1,$2) AS used',[sharedId,id])).rows[0];
-          if (used) fail(409,'该事项已有进展、卡点或已提交记录，不能删除。');
+          if (used) fail(409,'该事项已有进展、卡点、实际完成时间或已提交记录，不能删除。');
           rows.splice(index,1);
         }
       }
@@ -987,13 +992,21 @@ export function createWeeklyCollaboration(pool) {
   async function change(user,body) {
     const scope=scopeOf(body);
     const operation = operationOf(body);
-    const encoded = body.update;
-    if (typeof encoded !== 'string' || !encoded || encoded.length > Math.ceil(maxCellBytes / 3) * 4) fail(400,'协同单元格更新过长或格式不正确。');
-    const bytes = Buffer.from(encoded,'base64');
-    if (!bytes.length || bytes.length > maxCellBytes || bytes.toString('base64') !== encoded) fail(400,'协同单元格更新格式不正确。');
+    const dateCell = isDateCell(body.cell);
+    const {actual_date:actualDate, previous_date:previousDate, update:encoded} = body;
+    let bytes;
+    if (dateCell) {
+      const latest = shanghaiDate();
+      if ([actualDate, previousDate].some(value => value !== '' && !validProgressDate(value, latest)))
+        fail(400, '实际完成时间须为今天或之前的有效日期。');
+    } else {
+      if (typeof encoded !== 'string' || !encoded || encoded.length > Math.ceil(maxCellBytes / 3) * 4) fail(400,'协同单元格更新过长或格式不正确。');
+      bytes = Buffer.from(encoded,'base64');
+      if (!bytes.length || bytes.length > maxCellBytes || bytes.toString('base64') !== encoded) fail(400,'协同单元格更新格式不正确。');
+    }
     const planId = body.plan_id;
     if (planId!==null && (typeof planId !== 'string' || !uuid.test(planId))) fail(400,'协同事项来源不正确。');
-    const fingerprint = digest(['edit',planId,body.cell,encoded]);
+    const fingerprint = digest(dateCell ? ['edit-date',planId,body.cell,previousDate,actualDate] : ['edit',planId,body.cell,encoded]);
     const result = await withIdentity(pool,user.id,async client => {
       await lockWeeklyCollaborationWrite(client,scope.projectId,scope.line,scope.week);
       await access(client,user,scope);
@@ -1003,9 +1016,19 @@ export function createWeeklyCollaboration(pool) {
       const current=await state(client,user,scope,false);
       if (!current.can_edit) fail(409,'该周协同稿当前无法编辑，请刷新后核对。');
       if (current.plan.id !== planId) fail(409,'协同事项来源已变化，原输入保留在当前浏览器。');
-      if (!validCell(current.plan,body.cell)) fail(400,'协同单元格不属于当前事项。');
-      const next = readCell(current.cells[body.cell],bytes);
-      const cells = {...current.cells,[body.cell]:next};
+      const cell = body.cell;
+      const cells = {...current.cells};
+      if (dateCell) {
+        if (!current.plan.items.some(item => cell === item.source_id + ':actual_date'))
+          fail(400,'协同单元格不属于当前事项。');
+        if ((cells[cell] || '') !== previousDate && (cells[cell] || '') !== actualDate)
+          throw new HttpError(409,'组员已更新该事项的实际完成时间，请核对当前日期后重新选择。','actual_completion_date_conflict');
+        if (actualDate) cells[cell] = actualDate;
+        else delete cells[cell];
+      } else {
+        if (!validCell(current.plan,cell)) fail(400,'协同单元格不属于当前事项。');
+        cells[cell] = readCell(cells[cell],bytes);
+      }
       if (Buffer.byteLength(JSON.stringify(cells)) > maxDraftBytes) fail(400,'该周协同稿累计改动已达上限。');
       const revision = current.revision + 1;
       await client.query(`UPDATE app_private.weekly_collaboration_drafts SET plan_id=$4,cells=$5::jsonb,revision=$6,shared_monthly_plan_id=$7
