@@ -54,6 +54,29 @@ test('an approved extension changes the execution date without closing the sourc
   assert.doesNotMatch(h.api.overlayHtml(), /CompletionReview.review\('reopen'\)/);
 });
 
+test('每次绘制按最新审核版本和承办人取状态，绘制结束后立即反映记录变化', async () => {
+  const h = harness({ request: async () => ({ data: [
+    row({ revision: 3, status: 'approved' }),
+    row({ id: 'other-extension', owner_id: 'other', request_type: 'extension', effective_due: '2026-10-30' })
+  ] }) });
+  h.S.completions = [row({ revision: 2, status: 'reopened' })];
+  await h.api.loadInitiated(true);
+  h.api.withSourceIndex(() => {
+    assert.equal(h.api.approved(key), true);
+    assert.equal(h.api.approved(key, 'other'), false);
+    assert.equal(h.api.effectiveDue(key, '', 'other'), '2026-10-30');
+    assert.equal(h.api.effectiveDue(key, '2026-10-25'), '2026-10-25');
+  });
+  h.api.invalidateInitiated();
+  assert.throws(() => h.api.withSourceIndex(() => {
+    assert.equal(h.api.approved(key), false);
+    throw new Error('render interrupted');
+  }), /render interrupted/);
+  h.S.completions[0] = row({ revision: 4, status: 'approved' });
+  assert.equal(h.api.approved(key), true);
+  assert.equal(h.api.withSourceIndex(() => h.api.effectiveDue(key, '', 'other')), '');
+});
+
 test('extension requests validate later dates, preserve failure input and never reuse the completion revision', async () => {
   const h = harness(); await h.api.open(key);
   h.elements.completion_request_type = { value: 'extension' };

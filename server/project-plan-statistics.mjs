@@ -41,6 +41,7 @@ function readRequest(request, today) {
   return filters;
 }
 const groupOf = project => project.display_group || project.name;
+const disciplineOf = (node, project) => (project.project_type === 'com' ? node.biz_line : node.discipline) || '未归属';
 const date = value => calendarDay(value) ? value : '';
 function baseRow(project, values) {
   return { project_id: project.id, project_name: project.name, project_type: project.project_type, display_group: groupOf(project),
@@ -62,9 +63,7 @@ function decorate(row, today) {
 function matches(row, filters) {
   const riskMatches = filters.risk === 'all' || (['insufficient', 'overdue'].includes(filters.risk)
     ? row[filters.risk] : row.risk === filters.risk);
-  return (!filters.project_id || row.project_id === filters.project_id)
-    && (!filters.display_group || row.display_group === filters.display_group)
-    && (!filters.discipline || row.discipline === filters.discipline)
+  return (!filters.discipline || row.discipline === filters.discipline)
     && (!filters.key_only || row.is_key) && (!filters.level || row.level === filters.level)
     && (filters.completion === 'all' || row.completed === (filters.completion === 'completed'))
     && riskMatches
@@ -114,20 +113,34 @@ export async function projectPlanStatistics(pool, user, request = {}) {
       .map(project => ({ ...project, project_type: project.project_type || 'res' }));
     if (filters.project_id && !allProjects.some(row => row.id === filters.project_id)) forbidden();
     const projects = allProjects.filter(row => filters.kind === 'all' || row.project_type === filters.kind), projectMap = new Map(projects.map(row => [row.id, row]));
-    const ids = projects.map(row => row.id);
+    const scopedProjects = projects.filter(project => (!filters.project_id || project.id === filters.project_id)
+      && (!filters.display_group || groupOf(project) === filters.display_group));
+    const ids = scopedProjects.map(project => project.id);
     const nodes = ids.length ? (await client.query('SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line,discipline,biz_line FROM public.milestones WHERE project_id=ANY($1::text[]) ORDER BY project_id,sort_order,id', [ids])).rows : [];
-    const rows = [], sourceRows = new Map();
+    const rows = [], sourceRows = new Map(), disciplines = new Set(), levels = new Set();
+    // Other visible projects still contribute filter options, but we do not need
+    // their milestone details, source snapshots or approval history.
+    if (scopedProjects.length < projects.length) {
+      const selected = new Set(ids), otherIds = projects.filter(project => !selected.has(project.id)).map(project => project.id);
+      const otherOptions = (await client.query('SELECT DISTINCT project_id,discipline,biz_line,level FROM public.milestones WHERE project_id=ANY($1::text[])', [otherIds])).rows;
+      for (const node of otherOptions) {
+        disciplines.add(disciplineOf(node, projectMap.get(node.project_id)));
+        if (node.level) levels.add(node.level);
+      }
+    }
     for (const node of nodes) {
       const key = 'milestone:' + node.project_id + ':' + node.id, project = projectMap.get(node.project_id), commercial = project.project_type === 'com';
       const row = baseRow(project, { id: key, source_key: key, source_id: node.id, title: node.name,
-        discipline: (commercial ? node.biz_line : node.discipline) || '未归属', module: commercial ? node.biz_line || '未归属' : '', level: node.level || '', is_key: !!node.is_key,
+        discipline: disciplineOf(node, project), module: commercial ? node.biz_line || '未归属' : '', level: node.level || '', is_key: !!node.is_key,
         plan_due: date(node.plan_date), forecast_due: date(node.forecast_date), effective_due: date(node.forecast_date) || date(node.plan_date), legacy_done: !!node.done });
       rows.push(row); sourceRows.set(key, row);
+      disciplines.add(row.discipline);
+      if (row.level) levels.add(row.level);
     }
     const allKeys = [...sourceRows.keys()];
     const approvals = allKeys.length ? (await client.query("SELECT id,source_key,source_version,project_id,kind,owner_id,title,what,due,effective_due,source_snapshot,request_type,requested_due::text AS requested_due,completion_date::text AS completion_date,approved_at::text AS approved_at FROM public.completion_requests WHERE status='approved' AND source_key=ANY($1::text[]) ORDER BY approved_at DESC,id DESC", [allKeys])).rows : [];
     const cache = new Map();
-    await preloadSources(client, user, actor, approvals, projects, nodes, cache);
+    await preloadSources(client, user, actor, approvals, scopedProjects, nodes, cache);
     const reviewedNodes = new Set(approvals.filter(entry => entry.request_type === 'completion' && entry.kind === 'milestone').map(entry => entry.source_key));
     for (const approval of approvals) {
       const row = sourceRows.get(approval.source_key);
@@ -152,11 +165,15 @@ export async function projectPlanStatistics(pool, user, request = {}) {
       delete row.legacy_done; decorate(row, today);
     }
     const options = { projects: projects.map(project => ({ ...project, display_group: groupOf(project) })),
-      groups: [...new Set(projects.map(groupOf))], disciplines: [...new Set(rows.map(row => row.discipline))].sort(),
-      levels: [...new Set(rows.map(row => row.level).filter(Boolean))].sort() };
+      groups: [...new Set(projects.map(groupOf))], disciplines: [...disciplines].sort(), levels: [...levels].sort() };
     const filtered = rows.filter(row => matches(row, filters));
+    const byProject = new Map();
+    for (const row of filtered) {
+      if (!byProject.has(row.project_id)) byProject.set(row.project_id, []);
+      byProject.get(row.project_id).push(row);
+    }
     return { today, source: filters.kind + '_baseline', filters, options, rows: filtered,
-      totals: summarize(filtered), projects: projects.filter(project => filtered.some(row => row.project_id === project.id)).map(project => ({
-        id: project.id, name: project.name, project_type: project.project_type, display_group: groupOf(project), ...summarize(filtered.filter(row => row.project_id === project.id)) })) };
+      totals: summarize(filtered), projects: scopedProjects.filter(project => byProject.has(project.id)).map(project => ({
+        id: project.id, name: project.name, project_type: project.project_type, display_group: groupOf(project), ...summarize(byProject.get(project.id)) })) };
   });
 }

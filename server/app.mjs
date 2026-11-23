@@ -87,7 +87,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       res.json({data:await handler(pool,req.user,req.body),error:null});
     }));
   }
-  app.post('/api/planning-ai/chat', auth.requireUser, attachmentBudget, express.json({limit:'18mb'}), asyncRoute(async(req,res)=>{
+  app.post('/api/planning-ai/chat', auth.requireUser, attachmentRoute(express.json({limit:'18mb'}), async(req,res)=>{
     const sessionHash=req.sessionTokenHash, userId=req.user.id, controller=new AbortController();
     const disconnect=()=>{if(!res.writableEnded)controller.abort();};
     res.once('close',disconnect);
@@ -193,15 +193,6 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     if (encoding && encoding.toLowerCase() !== 'identity') return next(new HttpError(415, '请直接上传未压缩的 Excel 文件', 'admin_plan_import_encoding'));
     next();
   };
-  let receivingAdminPlan = false;
-  function adminPlanUploadBudget(req, res, next) {
-    if (Number(req.get('content-length')) > ADMIN_PLAN_IMPORT_LIMITS.fileBytes)
-      return next(new HttpError(413, 'Excel 文件不能超过 300 MB', 'admin_plan_import_size'));
-    if (receivingAdminPlan) return next(new HttpError(429, '正在接收或解析另一份 Excel，请稍后重试；原计划未改变', 'admin_plan_import_busy'));
-    receivingAdminPlan = true;
-    const release = () => { receivingAdminPlan = false; res.off('finish', release); res.off('close', release); };
-    res.once('finish', release); res.once('close', release); next();
-  }
   function adminPlanAIRequest(req, res) {
     const userId = req.user.id, sessionHash = req.sessionTokenHash, controller = new AbortController();
     const disconnect = () => { if (!res.writableEnded) controller.abort(); };
@@ -217,8 +208,8 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       ...(config.planningAIFetch ? { fetchImpl: config.planningAIFetch } : {}) },
       cleanup: () => res.off('close', disconnect) };
   }
-  app.post('/api/admin-plans/ai/upload', auth.requireUser, adminPlanOperator, adminPlanFileEncoding, adminPlanUploadBudget, attachmentBudget,
-    express.raw({ type: () => true, limit: ADMIN_PLAN_IMPORT_LIMITS.fileBytes, inflate: false }), asyncRoute(async (req, res) => {
+  app.post('/api/admin-plans/ai/upload', auth.requireUser, adminPlanOperator, adminPlanFileEncoding, attachmentRoute(
+    express.raw({ type: () => true, limit: ADMIN_PLAN_IMPORT_LIMITS.fileBytes, inflate: false }), async (req, res) => {
       if (!Buffer.isBuffer(req.body) || Object.keys(req.query).some(key => !['project_id', 'report_scope_id', 'month', 'name'].includes(key)))
         throw new HttpError(400, '请选择项目、月份和 Excel 文件', 'admin_plan_ai_invalid');
       const request = adminPlanAIRequest(req, res);
@@ -230,7 +221,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
         await request.options.revalidateSession();
         res.json({ data, error: null });
       } finally { request.cleanup(); }
-    }));
+    }, { adminPlan: true }));
   for (const [route, handler] of [['chat', chatAdminPlanAI], ['session', getAdminPlanAISession], ['revise', reviseAdminPlanAI], ['confirm', confirmAdminPlanAI], ['close', closeAdminPlanAI]]) {
     app.post('/api/admin-plans/ai/' + route, auth.requireUser, adminPlanOperator, express.json({ limit: '1mb' }), asyncRoute(async (req, res) => {
       const request = adminPlanAIRequest(req, res);
@@ -242,8 +233,8 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       } finally { request.cleanup(); }
     }));
   }
-  app.post('/api/admin-plans/import', auth.requireUser, adminPlanOperator, adminPlanFileEncoding, adminPlanUploadBudget, attachmentBudget,
-    express.raw({ type: () => true, limit: ADMIN_PLAN_IMPORT_LIMITS.fileBytes, inflate: false }), asyncRoute(async (req, res) => {
+  app.post('/api/admin-plans/import', auth.requireUser, adminPlanOperator, adminPlanFileEncoding, attachmentRoute(
+    express.raw({ type: () => true, limit: ADMIN_PLAN_IMPORT_LIMITS.fileBytes, inflate: false }), async (req, res) => {
       if (!Buffer.isBuffer(req.body)) throw new HttpError(400, '请选择 Excel 文件');
       const userId = req.user.id, sessionHash = req.sessionTokenHash, controller = new AbortController();
       const disconnect = () => { if (!res.writableEnded) controller.abort(); };
@@ -267,7 +258,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
           res.json({ data: { ...parsed, ...preview }, error: null });
         }
       } finally { res.off('close', disconnect); }
-    }));
+    }, { adminPlan: true }));
   app.get('/api/monthly-summaries',auth.requireUser,asyncRoute(async(req,res)=>{
     res.set('Cache-Control','no-store');res.json({data:await listMonthlyPlanSummaries(pool,req.user,req.query),error:null});
   }));
@@ -322,16 +313,43 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       res.json({ data: await handler(pool, req.user, req.body || {}), error: null });
     }));
   }
-  let receivingAttachments = 0;
-  function attachmentBudget(req, res, next) {
-    if (receivingAttachments >= 2) return next(new HttpError(429, '正在接收其他附件，请稍后重试', 'attachment_busy'));
-    receivingAttachments++;
-    let released = false;
-    const release = () => { if (!released) { released = true; receivingAttachments--; } };
-    res.once('finish', release); res.once('close', release); next();
+  let receivingAttachments = 0, receivingAdminPlan = false;
+  function attachmentRoute(parser, handler, { adminPlan = false } = {}) {
+    return (req, res, next) => {
+      if (adminPlan && Number(req.get('content-length')) > ADMIN_PLAN_IMPORT_LIMITS.fileBytes)
+        return next(new HttpError(413, 'Excel 文件不能超过 300 MB', 'admin_plan_import_size'));
+      if (adminPlan && receivingAdminPlan)
+        return next(new HttpError(429, '正在接收或解析另一份 Excel，请稍后重试；原计划未改变', 'admin_plan_import_busy'));
+      if (receivingAttachments >= 2)
+        return next(new HttpError(429, '正在接收其他附件，请稍后重试', 'attachment_busy'));
+      receivingAttachments++;
+      if (adminPlan) receivingAdminPlan = true;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        receivingAttachments--;
+        if (adminPlan) receivingAdminPlan = false;
+        res.off('finish', release);
+        res.off('close', release);
+      };
+      res.once('close', release);
+      parser(req, res, async error => {
+        res.off('close', release);
+        // Once the body is admitted, disk/worker/AI work may outlive the browser connection.
+        try {
+          if (error) return next(error);
+          if (!res.destroyed) await handler(req, res);
+        } catch (failure) { next(failure); }
+        finally {
+          if (res.destroyed || res.writableFinished) release();
+          else { res.once('finish', release); res.once('close', release); }
+        }
+      });
+    };
   }
-  app.post('/api/report-attachments/upload', auth.requireUser, attachmentBudget,
-    express.raw({ type: () => true, limit: MAX_FILE_BYTES }), asyncRoute(async (req, res) => {
+  app.post('/api/report-attachments/upload', auth.requireUser, attachmentRoute(
+    express.raw({ type: () => true, limit: MAX_FILE_BYTES }), async (req, res) => {
       if (!Buffer.isBuffer(req.body)) throw new HttpError(400, '请选择附件文件');
       res.json({ data: await uploadReportAttachment(pool, req.user, config.uploadDir || path.join(root, 'data', 'uploads'), req.query, req.body, req.headers['content-type']), error: null });
     }));
@@ -359,7 +377,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       res.json({data:await handler(pool,req.user,req.body ?? {},req.sessionTokenHash),error:null});
     }));
   }
-  app.post('/api/project-library/upload',auth.requireUser,attachmentBudget,express.raw({type:()=>true,limit:MAX_LIBRARY_BYTES}),asyncRoute(async(req,res)=>{
+  app.post('/api/project-library/upload',auth.requireUser,attachmentRoute(express.raw({type:()=>true,limit:MAX_LIBRARY_BYTES}),async(req,res)=>{
     if(!Buffer.isBuffer(req.body))throw new HttpError(400,'请选择共享资料文件');
     res.json({data:await uploadProjectDocument(pool,req.user,uploadDir,req.query,req.body),error:null});
   }));
@@ -370,7 +388,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     if(file.inline)res.set({'X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"default-src 'none'; sandbox; frame-ancestors 'self'"});
     res.type(file.type).send(file.buffer);
   }));
-  app.post('/api/files/upload', auth.requireUser, express.raw({ type: 'multipart/form-data', limit: MAX_FILE_BYTES + 16384 }), asyncRoute(async (req, res) => {
+  app.post('/api/files/upload', auth.requireUser, attachmentRoute(express.raw({ type: 'multipart/form-data', limit: MAX_FILE_BYTES + 16384 }), async (req, res) => {
     if (!Buffer.isBuffer(req.body)) throw new HttpError(400, '请使用文件上传格式');
     const saved = await saveUpload(pool, req.user, uploadDir, req.body, req.headers['content-type']);
     res.json({ data: saved, error: null });
@@ -387,8 +405,9 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     res.type(file.type).send(file.buffer);
   }));
   app.use('/api', (req, res) => res.status(404).json({ data: null, error: { code: 'not_found', message: '接口不存在' } }));
-  const assets = webAssets(webRoot);
-  const indexPage = webContent(readOnlyHtml(assets.html,config));
+  const makeETag = app.get('etag fn');
+  const assets = webAssets(webRoot, makeETag);
+  const indexPage = webContent(readOnlyHtml(assets.html,config), makeETag);
   app.get(['/', '/index.html'], (req, res) => {
     res.set('Cache-Control','no-cache, max-age=0, must-revalidate').type('html');
     sendWebContent(req,res,indexPage);

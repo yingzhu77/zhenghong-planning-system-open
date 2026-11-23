@@ -2440,8 +2440,8 @@
       projectCell:isCom(scope.project_id)?null:function(item){return filingProjectCell(item,scope.project_id,S.pmReportScope);},
       projectName:function(item){return filingProject(item,scope.project_id,S.pmReportScope).name;},
       today:todayISO,
-      planWidths:function(items,hasSource){
-        return window.MonthlySummaries && window.MonthlySummaries.columnWidths(samplePlanRows(items),
+      planWidths:function(items,hasSource,readRow){
+        return window.MonthlySummaries && window.MonthlySummaries.columnWidths(samplePlanRows(items).map(readRow),
           {source:hasSource,sequence:true,actualDate:true,balanceProgress:true,editableProgress:true});
       },
       formatTime:fmtTime,
@@ -5016,6 +5016,10 @@
       +'<nav class="project-detail-tabs no-print" aria-label="项目详情">'+tabs.map(function(t){return '<button type="button" class="'+(tab===t[0]?'on':'')+'" aria-selected="'+String(tab===t[0])+'" onclick="App.detailTab(\''+t[0]+'\')">'+t[1]+'</button>';}).join('')+'</nav>'+content+'</div>';
   }
   function renderShell(keepScroll) {
+    if(window.CompletionReview?.withSourceIndex)return window.CompletionReview.withSourceIndex(function(){return renderPlanningShell(keepScroll);});
+    return renderPlanningShell(keepScroll);
+  }
+  function renderPlanningShell(keepScroll) {
     if(window.AdminPlans)window.AdminPlans.capture();
     if(window.MonthlyPlans)window.MonthlyPlans.capture();
     if(window.OverviewMeetings)window.OverviewMeetings.capture();

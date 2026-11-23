@@ -190,7 +190,10 @@ test('app current report week follows Shanghai Monday in a UTC browser at the Su
   vm.runInContext(await readFile(new URL('../web/planning-windows.js', import.meta.url), 'utf8'), context);
   const appSource = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   const boundary = appSource.indexOf('  (async function boot() {');
-  vm.runInContext(appSource.slice(0, boundary) + '\nwindow.__period={currentPeriod,periodList,S};\n})();', context);
+  vm.runInContext(appSource.slice(0, boundary) + '\nwindow.__period={currentPeriod,periodList,periodOptionsHtml};\n})();', context);
   assert.equal(context.__period.currentPeriod(), '第44周（10.26–11.01）');
-  assert.ok(context.__period.periodList().includes('第44周（10.26–11.01）'));
+  const [current] = context.__period.periodList();
+  assert.equal(current.monday, '2026-10-26');
+  assert.equal(current.period, '第44周（10.26–11.01）');
+  assert.match(context.__period.periodOptionsHtml(), /^<option value="第44周（10\.26–11\.01）" selected>第44周（10\.26–11\.01）<\/option>/);
 });

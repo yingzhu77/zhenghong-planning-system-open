@@ -54,7 +54,11 @@ test('real manager overview shares the residential layout and switches historica
     await expect(ordinaryTable.locator('td.overview-cell-empty')).toHaveAttribute('colspan',String(columns));
     await expect(unifiedTable.locator('td.overview-cell-empty')).toHaveAttribute('colspan',String(columns));
   }
-  await expect(group.locator('[data-section="plans"] thead th')).toHaveCount(6);
+  await expect(group.locator('[data-section="plans"] thead th')).toHaveText([
+    '实际项目／分期','序号','模块或类别','事项内容','计划完成时间','完成情况及本周计划','实际完成时间'
+  ]);
+  await expect(group.locator('[data-section="plans"] td[data-label="计划完成时间"]')).toHaveText(runtime.scope.week);
+  await expect(group.locator('[data-section="plans"] td[data-label="实际完成时间"]')).toHaveText('—');
   await expect(group.locator('[data-section="plans"] col.overview-col-source')).toHaveCount(1);
   await page.evaluate(()=>scrollTo(0,0));
   const emptyArtifacts=process.env.OVERVIEW_HISTORY_ARTIFACT_DIR || path.join(os.tmpdir(),'planning-overview-history');mkdirSync(emptyArtifacts,{recursive:true});

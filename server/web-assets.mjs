@@ -15,23 +15,28 @@ const files = ['logo.png', 'favicon.png', 'login-bg-desktop.avif', 'login-bg-mob
   'report-reference.js','report-reference.css','meeting-view.js','meeting-controller.js','meeting-display.js','meeting-display.html','meeting-mode.css',
   'weekly-collaboration.js', 'weekly-collaboration.css', 'vendor/weekly-collaboration.js'];
 
-export function webContent(value) {
+export function webContent(value, makeETag) {
   const body=Buffer.isBuffer(value)?value:Buffer.from(value);
   const compressed=body.length>=1024?gzipSync(body):null;
-  return {body,gzip:compressed && compressed.length<body.length?compressed:null};
+  const gzip = compressed && compressed.length < body.length ? compressed : null;
+  return { body, gzip, etag: makeETag?.(body), gzipETag: gzip && makeETag?.(gzip) };
 }
 
 export function sendWebContent(req,res,content) {
   if (content.gzip) {
     res.vary('Accept-Encoding');
-    if (req.acceptsEncodings('gzip','identity')==='gzip') return res.set('Content-Encoding','gzip').send(content.gzip);
+    if (req.acceptsEncodings('gzip','identity')==='gzip') {
+      if (content.gzipETag) res.set('ETag', content.gzipETag);
+      return res.set('Content-Encoding','gzip').send(content.gzip);
+    }
   }
+  if (content.etag) res.set('ETag', content.etag);
   return res.send(content.body);
 }
 
 // The public asset list is fixed. URLs identify the bytes actually served,
 // including the versioned image references inside CSS.
-export function webAssets(webRoot) {
+export function webAssets(webRoot, makeETag) {
   const manifest = {}, responses = new Map();
   function prepare(name) {
     if (manifest[name]) return manifest[name];
@@ -47,7 +52,8 @@ export function webAssets(webRoot) {
     const hash = createHash('sha256').update(body).digest('hex').slice(0, 16);
     const url = `/assets/${hash}/${name}`;
     manifest[name] = url;
-    responses.set(url,{name,...(/\.(?:html|css|js)$/.test(name)?webContent(body):{body})});
+    const content = /\.(?:html|css|js)$/.test(name) ? webContent(body, makeETag) : { body, etag: makeETag?.(body) };
+    responses.set(url, { name, ...content });
     return url;
   }
   files.forEach(prepare);

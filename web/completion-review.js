@@ -5,6 +5,7 @@
   var queueFilters = { project_id: '', kind: '', status: '' };
   var queryBusy = false, pageBusy = false, queueError = '', pendingQuery = null, queueContext = null, queueEpoch = 0;
   var initiated = null, initiatedEpoch = 0;
+  var renderLookup = null;
   var LABEL = { pending: '待审核', approved: '已审核销项', rejected: '已退回', withdrawn: '已撤回', reopened: '已重开',
     source_changed: '来源已变化', source_missing: '来源已移除', source_access_lost: '来源权限已变化', none: '未申请审核' };
   var KIND = { leader: '领导安排', meeting: '会议事项', coord: '协调／移交', milestone: '计划节点', plan: '填报计划' };
@@ -75,15 +76,30 @@
     return Array.from(rows.values());
   }
   function sourceRows(key, owner) {
-    if (!S) return null;
+    if (!S) return [];
     var uid = owner || S.uid;
-    return combinedRows().filter(function (row) { return row && row.source_key === key && row.owner_id === uid; });
+    if (!renderLookup) return combinedRows().filter(function (row) { return row.source_key === key && row.owner_id === uid; });
+    if (!renderLookup.bySource) {
+      var bySource = new Map();
+      combinedRows().forEach(function (row) {
+        if (!bySource.has(row.source_key)) bySource.set(row.source_key, []);
+        bySource.get(row.source_key).push(row);
+      });
+      renderLookup.bySource = bySource;
+    }
+    return (renderLookup.bySource.get(key) || []).filter(function (row) { return row.owner_id === uid; });
+  }
+  // Share the latest revisions only while drawing a page. Later actions read the current records.
+  function withSourceIndex(render) {
+    if (renderLookup) return render();
+    renderLookup = {};
+    try { return render(); } finally { renderLookup = null; }
   }
   function completionRow(key, owner) { return (sourceRows(key, owner) || []).filter(function (row) { return !isExtension(row); })[0] || null; }
   function find(key, owner, id) {
     var rows = sourceRows(key, owner) || [];
     if (id) return rows.filter(function (row) { return row.id === id; })[0] || null;
-    return rows.filter(function (row) { return row.status === 'pending'; })[0] || completionRow(key, owner) || rows[0] || null;
+    return rows.find(function (row) { return row.status === 'pending'; }) || rows.find(function (row) { return !isExtension(row); }) || rows[0] || null;
   }
   function effectiveDue(key, fallback, owner) {
     var row = (sourceRows(key, owner) || []).filter(function (item) { return item.effective_due && !item.source_changed && !item.source_missing && !item.source_access_lost; })[0];
@@ -534,7 +550,7 @@
     return recognitionHtml(key,opts.owner_id || S.uid,recognitionFor(key,opts),!opts.readOnly) || (row ? badgeRow(row) : '');
   }
 
-  global.CompletionReview = { configure: configure, binding: binding, badge: badge, actionHtml: actionHtml, reportedStatus: reportedStatus, saveReportedDate: saveReportedDate, approved: approved, completionFor: completionFor, effectiveDue: effectiveDue, renderQueue: renderQueue,
+  global.CompletionReview = { configure: configure, withSourceIndex: withSourceIndex, binding: binding, badge: badge, actionHtml: actionHtml, reportedStatus: reportedStatus, saveReportedDate: saveReportedDate, approved: approved, completionFor: completionFor, effectiveDue: effectiveDue, renderQueue: renderQueue,
     loadInitiated: loadInitiated, renderInitiatedQueue: renderInitiatedQueue, filterInitiated: filterInitiated, moreInitiated: moreInitiated, refreshInitiated: refreshInitiated, invalidateInitiated: invalidateInitiated,
     snapshotsHtml: snapshotsHtml, overlayHtml: overlayHtml, open: open, openKey: openKey, close: close, refresh: refresh,
     request: requestCompletion, review: review, changeType: changeType, dateChanged: dateChanged, filter: setFilter, loadMore: loadMore };

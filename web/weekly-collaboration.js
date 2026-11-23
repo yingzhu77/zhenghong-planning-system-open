@@ -640,12 +640,14 @@
     renderTable(items, progress, rowHtml) {
       const hasProject=!!this.config.projectCell;
       const labels=['序号'].concat(hasProject?['项目']:[],['模块','事项','计划完成时间'],progress?['当周进展','实际完成时间']:[]);
+      const renderRows=()=>items.map(rowHtml).join('');
+      const rows=global.CompletionReview?.withSourceIndex?global.CompletionReview.withSourceIndex(renderRows):renderRows();
       return '<div class="tablewrap collaboration-tablewrap report3-monthly-wrap"><table class="plan-form-table collaboration-table">'
         +'<colgroup><col class="collaboration-sequence">'+(hasProject?'<col class="collaboration-project">':'')
         +'<col class="collaboration-module"><col class="collaboration-task"><col class="collaboration-date">'
         +(progress?'<col class="collaboration-progress"><col class="collaboration-actual">':'')+'</colgroup>'
         +'<thead><tr>'+labels.map(label=>'<th scope="col">'+label+'</th>').join('')+'</tr></thead><tbody>'
-        +(items.length?items.map(rowHtml).join(''):'<tr class="collaboration-empty-row"><td colspan="'+labels.length+'">暂无事项。</td></tr>')
+        +(items.length?rows:'<tr class="collaboration-empty-row"><td colspan="'+labels.length+'">暂无事项。</td></tr>')
         +'</tbody></table></div>';
     }
 
@@ -700,9 +702,9 @@
     resizePlanTable() {
       const items=this.state?.plan?.items || this.state?.report?.biz?.items;
       if(!items || !this.config.planWidths)return;
-      const widths=this.config.planWidths(items.map(item=>({...item,source:this.config.projectCell?this.config.projectName(item):undefined,
+      const widths=this.config.planWidths(items,!!this.config.projectCell,item=>({...item,source:this.config.projectCell?this.config.projectName(item):undefined,
         progress:this.editors.get(item.source_id+':prog')?.text.toString() ?? item.prog,
-        blocker:this.editors.get(item.source_id+':blocker')?.text.toString() ?? item.blocker})),!!this.config.projectCell);
+        blocker:this.editors.get(item.source_id+':blocker')?.text.toString() ?? item.blocker}));
       if(widths)this.table.querySelectorAll('col').forEach((col,index)=>{
         if(widths[index] && col.style.width!==widths[index])col.style.width=widths[index];
       });

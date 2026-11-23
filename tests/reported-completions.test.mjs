@@ -98,6 +98,13 @@ test('ordinary report auto-closes monthly work, accepts the owner’s missing da
   assert.equal(older.totals.incomplete,1,'an active completion outside the date filter excludes its older partial feedback');
   const combined=await completionStatistics(pool,ops,{project_id:project,start:'2026-11-01',end:'2026-11-30',kind:'plan'});
   assert.equal(combined.totals.incomplete,1,'one incomplete item across multiple reports counts once');
+  // Older standalone report items have no confirmed monthly snapshot to retain their dates.
+  const saveStandalone = fields => executeDatabase(pool,pm,{table:'reports',operation:'upsert',onConflict:'project_id,period,line,author_id',
+    values:{project_id:project,period:'2026-10-26',line,...fields}});
+  const [standalone] = await saveStandalone({biz:{items:[{source_id:'standalone',name:'独立事项',due:'2026-10-25',prog:'完成。',actual_completion_date:'2026-10-24'}]}});
+  await assert.rejects(saveStandalone({biz:{nodes:[]}}),error=>error.status===409 && error.code==='reported_completion');
+  const [retained] = await executeDatabase(pool,pm,{table:'reports',columns:'biz',filters:[{column:'id',value:standalone.id}]});
+  assert.equal(retained.biz.items[0].actual_completion_date,'2026-10-24');
   const unauthorizedInsert=(client)=>client.query(`INSERT INTO public.completion_requests(id,source_key,source_version,
     project_id,kind,source_id,title,what,source_snapshot,owner_id,owner_name,completion_date,completion_note)
     VALUES($1,$2,$3,$4,'plan','partial','测试','测试',$5,$6,'','2026-11-01','非法测试')`,[

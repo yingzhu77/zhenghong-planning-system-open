@@ -518,7 +518,7 @@ export async function prepareMutation(client, user, request) {
           return {...item,source_id:sourceId,...(savedDate ? {actual_completion_date:savedDate} : {})};
         });
       }
-      if (Array.isArray(row.biz?.items) && existing) await protectReportedCompletionDates(client, existing, row);
+      if (existing && Object.hasOwn(row, 'biz')) await protectReportedCompletionDates(client, existing, row);
       if (row.biz && Object.hasOwn(row.biz, 'followups')) validateReportFollowups(row.biz.followups);
       await validateReportMilestoneReferences(client, profile, project, row, existing, line);
       await validateReportSourceProjects(client, row, existing);
