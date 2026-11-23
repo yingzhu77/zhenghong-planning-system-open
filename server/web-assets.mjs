@@ -13,7 +13,7 @@ const files = ['logo.png', 'favicon.png', 'login-bg-desktop.avif', 'login-bg-mob
   'project-plan-statistics.js','project-plan-statistics.css','admin-plan-overview.js','admin-plan-overview.css','admin-plans.js','admin-plans.css',
   'management-reader.js','management-reader.css','planning-ai.js','planning-ai-draft.js','planning-ai-memory.js','planning-ai.css',
   'report-reference.js','report-reference.css','meeting-view.js','meeting-controller.js','meeting-display.js','meeting-display.html','meeting-mode.css',
-  'weekly-collaboration.js', 'weekly-collaboration.css', 'vendor/weekly-collaboration.js'];
+  'weekly-collaboration.js', 'weekly-collaboration.css', 'weekly-amendment-additions.js', 'vendor/weekly-collaboration.js'];
 
 export function webContent(value, makeETag) {
   const body=Buffer.isBuffer(value)?value:Buffer.from(value);

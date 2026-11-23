@@ -2244,7 +2244,8 @@
     var status=next?.can_edit?'ready':next?.report?'published':'unavailable';
     var revision=next?.coordination_revision ?? 0;
     var rows=Array.isArray(next?.coordination_items)?next.coordination_items:[];
-    var changed=!previous || previous.status!==status || previous.remoteRevision!==revision || previous.report?.id!==next?.report?.id;
+    var changed=!previous || previous.status!==status || previous.remoteRevision!==revision
+      || previous.report?.id!==next?.report?.id || previous.report?.updated_at!==next?.report?.updated_at;
     var room=previous || {scope:scope,people:Object.create(null)};
     room.roomRevision=Math.max(room.roomRevision || 0,next?.revision || 0);
     if(!changed || previous && previous.remoteRevision>revision && status==='ready')return;
@@ -2429,7 +2430,8 @@
     var scope=followupDraftScope(), previous=S.inlineFollowups;
     if(previous?.scope!==scope)previous=null;
     var status=next?.can_edit?'ready':next?.report?'published':'unavailable';
-    var changed=!previous || previous.status!==status || previous.report?.id!==next?.report?.id;
+    var changed=!previous || previous.status!==status || previous.report?.id!==next?.report?.id
+      || previous.report?.updated_at!==next?.report?.updated_at;
     if(changed && previous?.status==='ready')snapDraft(true);
     var room=changed?{scope:scope}:previous;
     Object.assign(room,{status:status,report:next?.report || null,isLead:next?.submitter_id===S.uid,
@@ -2544,6 +2546,12 @@
       week:week,
       attachmentIds:function(){return window.ReportAttachments ? window.ReportAttachments.ids() : [];},
       attachmentBusy:attachmentBusy,
+      amendmentProjectName:projName,
+      amendmentPeople:async function(pid,signal){
+        var result=await reporterRequest('/api/project-people/list',{project_id:pid},signal);
+        if(result.error || !Array.isArray(result.data))throw new Error(result.error?.message || '未能读取协调接收人。');
+        return result.data;
+      },
       onCoordinationState:function(next){observeWeeklyCoordination(key,next);},
       flushCoordination:function(){return saveWeeklyCoordination(false);},
       onFollowupsState:function(next){observeWeeklyFollowups(key,next);},

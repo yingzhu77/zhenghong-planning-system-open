@@ -12,7 +12,8 @@ import { residentialDisciplinesForProject } from './report-lines.mjs';
 import { configuredReportScopes, resolveReportScope } from './report-scopes.mjs';
 import { validateRichText } from './rich-text.mjs';
 import { shanghaiDate, validProgressDate } from './progress-status.mjs';
-import { annotateReportProgress, completeFromReport } from './reported-completions.mjs';
+import { annotateReportProgress, completeFromReport, lockReportEvidence } from './reported-completions.mjs';
+import { amendedBody, amendmentState, validateAmendmentRequest } from './weekly-report-amendment.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const weekFilter = 'project_id=$1 AND line=$2 AND week=$3::date';
@@ -240,6 +241,17 @@ function ownFeedback(draft, userId) {
 }
 
 const hasDraftFeedback = row => !!row && (!!row.progress?.trim() || ['in_progress','completed'].includes(row.status));
+
+const automaticWithdrawalReason='这份周报已有自动销项记录，需保留销项依据。请联系事项审核人核对。';
+function withdrawalReason(withdrawal,isSubmitter) {
+  if (!isSubmitter) return '仅本周指定的提交负责人可撤回。';
+  if (!withdrawal) return '当前无法核实这份周报的撤回资格，请刷新后核对。';
+  if (!withdrawal.current_week) return '只可撤回北京时间当前报告周的周报。';
+  if (withdrawal.automatic_completion) return automaticWithdrawalReason;
+  if (withdrawal.visible_request) return '这份周报已关联完成或延期申报，需保留申报依据。请联系事项审核人核对。';
+  if (withdrawal.withdraw_blocked) return '这份周报已关联事项申报或历史试点记录。请联系相关事项审核人或管理员核对。';
+  return '';
+}
 
 function feedbackPeople(draft, eligible, userId) {
   if (!draft) return [];
@@ -495,11 +507,20 @@ export function createWeeklyCollaboration(pool) {
       if (status==='ready') ({status,plan}=currentRoomPlan(draft,monthPlans.current));
     }
     const withdrawal = !settings && draft?.submitter_id === user.id && (status==='published' || status==='ready')
-      ? (await client.query('SELECT * FROM app_private.weekly_withdrawal_info($1,$2,$3,$4::date)',
-        [...scope.eligibility,scope.week])).rows[0]
+      ? (await client.query(`SELECT w.*, $4::date=date_trunc('week',now() AT TIME ZONE 'Asia/Shanghai')::date AS current_week,
+          CASE WHEN w.withdraw_blocked THEN EXISTS(SELECT 1 FROM public.completion_requests c WHERE c.report_id=$5::bigint)
+            ELSE false END AS visible_request
+        FROM app_private.weekly_withdrawal_info($1,$2,$3,$4::date) w`,
+        [...scope.eligibility,scope.week,draft.published_report_id])).rows[0]
       : null;
-    const automaticCompletion = report && withdrawal?.can_withdraw
-      && (await client.query('SELECT app_private.report_has_automatic_completion($1) AS found',[report.id])).rows[0].found;
+    if (report && withdrawal?.current_week && (withdrawal.can_withdraw || withdrawal.withdraw_blocked)) {
+      withdrawal.automatic_completion=(await client.query('SELECT app_private.report_has_automatic_completion($1) AS found',[report.id])).rows[0].found;
+    }
+    const canWithdraw=status==='published' && !!withdrawal?.can_withdraw && !withdrawal.automatic_completion;
+    const amendment=withdrawal?.automatic_completion ? amendmentState(report,(await client.query(
+      'SELECT * FROM app_private.weekly_amendment_info($1,$2,$3,$4::date)',[...scope.eligibility,scope.week])).rows[0]) : null;
+    const withdrawReason=amendment ? '这份周报已有自动销项记录，须保留销项依据。可修改其余内容并重提。'
+      : !settings && status==='published' && !canWithdraw ? withdrawalReason(withdrawal,draft.submitter_id===user.id) : '';
     if (!settings && draft && presenceInput) {
       const {tab,activeCell}=presenceInput;
       touch(user,scope,tab,validCell(plan,activeCell)?activeCell:null);
@@ -516,14 +537,14 @@ export function createWeeklyCollaboration(pool) {
       week:scope.week, project_id:scope.projectId,line:scope.line,report_scope_id:scope.scopeId,status,revision,
       cursor:digest([revision,status,plan?.id,...Object.values(monthPlans || {}).map(value=>[
         value.id,value.revision,value.confirmed_id,value.items.length,value.unavailable,value.confirmation_conflict
-      ]),online]),
+      ]),online,canWithdraw,withdrawReason,amendment]),
       submitter_id:draft?.submitter_id || null, submitter_name:submitter?.name || report?.author_name || '',
       can_edit:!settings && status === 'ready',
       can_publish:!settings && status === 'ready' && submitter.user_id === user.id
         && (!plan.unplanned || plan.items.length>0 || coordination.rows.length>0
           || Object.keys(followupRevisions).some(ownerId=>ownFeedback(draft,ownerId).rows.some(row=>row.progress.trim()))),
-      can_withdraw:status === 'published' && !!withdrawal?.can_withdraw && !automaticCompletion,
-      withdraw_blocked:status === 'published' && !!(withdrawal?.withdraw_blocked || automaticCompletion),
+      can_withdraw:canWithdraw,withdraw_unavailable_reason:withdrawReason,can_amend:!!amendment,amendment,
+      withdraw_blocked:status === 'published' && !!(withdrawal?.withdraw_blocked || withdrawal?.automatic_completion),
       withdrawn_revision:withdrawal?.withdrawn_revision ?? null,
       withdrawn_attachment_ids:withdrawal?.withdrawn_attachment_ids ?? [],
       can_configure:settings && !(await ownerIsLocked(client,scope,draft)),
@@ -1127,6 +1148,56 @@ export function createWeeklyCollaboration(pool) {
     return result;
   }
 
+  async function amend(user,body) {
+    const scope=scopeOf(body),operation=operationOf(body),id=validateAmendmentRequest(body);
+    const fingerprint=digest(['amend',id,body.revision,body.report_version,body.items || [],body.followups || [],body.coordination || [],body.attachment_ids || []]);
+    const result=await withIdentity(pool,user.id,async client=>{
+      await lockWeeklyCollaborationWrite(client,scope.projectId,scope.line,scope.week);
+      if (await roomAccess(client,user,scope)!=='member') fail(403,'当前账号没有该协同房间的修订权限。');
+      const draft=await readWeek(client,scope);
+      if (draft?.submitter_id!==user.id) fail(403,'仅本周原提交负责人可以修订周报。');
+      if (await replay(client,user,scope,operation,fingerprint)) return state(client,user,scope,false);
+      if (String(draft.published_report_id)!==id || draft.revision!==body.revision) fail(409,'周报状态已变化，请核对最新版本后修订。');
+      await lockReportEvidence(client,id);
+      const report=(await client.query('SELECT * FROM public.reports WHERE id=$1',[id])).rows[0];
+      const info=(await client.query('SELECT * FROM app_private.weekly_amendment_info($1,$2,$3,$4::date)',
+        [...scope.eligibility,scope.week])).rows[0];
+      const permissions=amendmentState(report,info);
+      if (!permissions || permissions.version!==body.report_version) fail(409,'该周报的版本或关联办理记录已变化，请核对后修订。');
+      const profile=await getProfile(client,user.id), projectIds=await followupProjectIds(client,scope);
+      const coordination=await normalizeCoordination(client,body.coordination || [],projectIds,user.id);
+      const {proposed,cells,feedback,outgoing,changedEntries}=amendedBody(report,draft,scope,body,permissions,{id:user.id,name:profile.name},coordination);
+      if (body.followups?.length) {
+        const eligible=await visibleFollowupPeople(client,scope,draft,user),byOwner=new Map();
+        for (const {index} of body.followups) {
+          const row=report.biz.followups[index],owner=row.owner_id;
+          const person=eligible.find(candidate=>candidate.user_id===owner);
+          if (!person) fail(403,'该反馈的承办人已不属于本协同组。');
+          if (!byOwner.has(owner)) byOwner.set(owner,await withFollowupOwner(client,user.id,owner,
+            ()=>pendingSources(client,person,scope,projectIds,ownFeedback(draft,owner))));
+          const source=byOwner.get(owner).get(row.source_key);
+          if (!source || source.what!==row.what) fail(409,'待办已销项或来源已变化，请核对原事项。');
+        }
+      }
+      if (body.attachment_ids?.length) await validateReportAttachmentReferences(client,user.id,profile,proposed,report);
+      try {
+        const saved=(await client.query('SELECT * FROM app_private.amend_weekly_collaboration_report($1,$2,$3,$4::date,$5::bigint,$6::int,$7::uuid,$8::jsonb,$9)',
+          [...scope.eligibility,scope.week,id,body.revision,operation,JSON.stringify(proposed),fingerprint])).rows[0];
+        await client.query(`UPDATE app_private.weekly_collaboration_drafts SET cells=$4::jsonb,followup_feedback=$5::jsonb,outgoing_coordination=$6::jsonb
+          WHERE ${weekFilter}`,[...scope.weekValues,JSON.stringify(cells),JSON.stringify(feedback),JSON.stringify(outgoing)]);
+        await completeFromReport(client,user,saved,true,changedEntries);
+      } catch (error) {
+        if (error.code==='P5201' || error.code==='P5202') fail(409,error.message);
+        if (error.code==='42501') fail(403,'当前账号没有修订这份周报的权限。');
+        if (error.code==='23514') fail(400,error.message);
+        throw error;
+      }
+      return state(client,user,scope,false);
+    });
+    notify(scope);
+    return result;
+  }
+
   async function withdraw(user,body) {
     const scope = scopeOf(body);
     const operation = operationOf(body);
@@ -1146,6 +1217,7 @@ export function createWeeklyCollaboration(pool) {
       if (await replay(client,user,scope,operation,fingerprint)) return state(client,user,scope,false);
       if (draft.revision !== revision || String(draft.published_report_id) !== reportId)
         fail(409,'已提交周报的状态已变化，请刷新后核对。');
+      await lockReportEvidence(client,reportId);
       await lockSharedMonth(client,scope,draft.submitter_id,monthsOf(scope).current);
       await appendOperation(client,user,scope,operation,'withdraw',revision+1,null,fingerprint);
       try {
@@ -1153,7 +1225,7 @@ export function createWeeklyCollaboration(pool) {
           [...scope.eligibility,scope.week,reportId,revision,operation]);
       } catch (error) {
         if (error.code==='P4401') fail(409,'只能撤回当前报告周的已提交周报，请刷新后核对。');
-        if (error.code==='P4402') fail(409,'这份周报已关联事项申报或历史记录，请联系管理员处理。');
+        if (error.code==='P4402') fail(409,error.message==='报告已有自动销项记录'?automaticWithdrawalReason:'这份周报已关联事项申报或历史记录，请联系管理员处理。');
         if (error.code==='P4403') fail(403,'仅本周指定负责人可以撤回周报。');
         throw error;
       }
@@ -1186,5 +1258,5 @@ export function createWeeklyCollaboration(pool) {
     return {items,coord_items,followups,rich_text:{v:1,fields}};
   }
 
-  return {open,poll,mode,nextWeek,catalog,settings,items,monthItems,confirmMonth,withdrawMonth,change,pendingFollowups,followups,coordination,publish,withdraw,referenceBody};
+  return {open,poll,mode,nextWeek,catalog,settings,items,monthItems,confirmMonth,withdrawMonth,change,pendingFollowups,followups,coordination,publish,amend,withdraw,referenceBody};
 }

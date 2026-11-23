@@ -316,6 +316,7 @@
 !/server/admin-plan-batches.mjs
 !/db/038-hongfang-weekly-collaboration.sql
 !/web/weekly-collaboration.js
+!/web/weekly-amendment-additions.js
 !/web/weekly-collaboration.css
 !/tests/weekly-collaboration-browser.test.mjs
 !/server/weekly-collaboration.mjs
@@ -340,6 +341,10 @@
 !/db/049-filling-text-format.sql
 !/db/050-weekly-actual-completion-date.sql
 !/db/051-live-report-references.sql
+!/db/052-weekly-report-amendment.sql
+!/server/weekly-report-amendment.mjs
+!/tests/weekly-report-amendment.test.mjs
+!/tests/weekly-report-amendment-guards.test.mjs
 !/server/report-reference.mjs
 !/tests/report-reference-api.test.mjs
 !/tests/live-report-reference-permissions.test.mjs

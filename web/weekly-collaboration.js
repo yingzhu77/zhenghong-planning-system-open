@@ -202,6 +202,161 @@
     return {root, close() { closed = true; controller.abort(); }, canLeave() { return true; }};
   }
 
+  class AmendmentForm {
+    constructor(workspace, panel) {
+      this.workspace = workspace;
+      this.panel = panel;
+      const {report, amendment, revision} = workspace.state;
+      this.report = report;
+      this.version = amendment.version;
+      this.revision = revision;
+      this.changes = new Map();
+      this.editors = [];
+      this.rows = [];
+      const items = report.biz?.items || [], followups = report.biz?.followups || [];
+      const lockedItems = new Set(amendment.locked_items), lockedFollowups = new Set(amendment.locked_followups);
+      const makeOptions = (section, rows, locked) => rows.map((row, index) => {
+        const isLocked = locked.has(index);
+        const key = section+':'+index;
+        const title = section === 'items' ? row.name : row.what || row.title;
+        this.rows.push({section,index,row,key,isLocked});
+        return '<option value="'+key+'">'+esc((index+1)+'. '+(title || '未命名事项')+(isLocked?' · 受保护，只读':''))+'</option>';
+      }).join('');
+      const options = '<optgroup label="当月计划">'+makeOptions('items',items,lockedItems)+'</optgroup>'
+        +'<optgroup label="待处理事项反馈">'+makeOptions('followups',followups,lockedFollowups)+'</optgroup>';
+      const lockedCount = this.rows.filter(row=>row.isLocked).length;
+      panel.innerHTML = '<h3>修改已提交周报</h3><p class="muted" data-amend-summary>'
+        +lockedCount+' 项受保护（只读） · '+(this.rows.length-lockedCount)+' 项可修改</p>'
+        +(this.rows.length?'<label>选择事项<select data-amend-row>'+options+'</select></label>':'')
+        +'<div data-amend-fields></div><div data-amend-additions></div>'
+        +'<p class="notice warn" data-amend-notice role="status" hidden></p>'
+        +'<div class="actions"><button type="button" class="btn primary" data-save-amendment>重新提交周报</button>'
+        +'<button type="button" class="btn ghost" data-cancel-amendment>取消修改</button></div>';
+      this.select = panel.querySelector('[data-amend-row]');
+      this.fields = panel.querySelector('[data-amend-fields]');
+      this.notice = panel.querySelector('[data-amend-notice]');
+      this.saveButton = panel.querySelector('[data-save-amendment]');
+      this.cancelButton = panel.querySelector('[data-cancel-amendment]');
+      this.saveButton.onclick = () => workspace.saveAmendment();
+      this.cancelButton.onclick = () => workspace.endAmendment(true);
+      if (this.select) {
+        this.select.onchange = () => { this.capture(); this.showRow(this.select.value); };
+        this.showRow((this.rows.find(row=>!row.isLocked) || this.rows[0]).key);
+      }
+      this.additions = global.WeeklyAmendmentAdditions.mount(panel.querySelector('[data-amend-additions]'),
+        workspace.config,workspace.target,report);
+      panel.hidden = false;
+      panel.scrollIntoView({block:'start'});
+      (this.select || this.cancelButton).focus({preventScroll:true});
+    }
+
+    message(text) {
+      this.notice.hidden = !text;
+      this.notice.textContent = text;
+    }
+
+    showRow(key) {
+      this.editors.forEach(editor=>editor.selection.hide());
+      this.editors = [];
+      const entry = this.rows.find(value=>value.key===key);
+      this.current = entry;
+      this.select.value = key;
+      this.fields.replaceChildren();
+      const {row,section,index,isLocked} = entry;
+      const isItem = section === 'items', path = 'biz.'+section+'.'+index+'.', rich = global.ZHRichText;
+      const original = isItem ? row.name : row.what || row.title;
+      const heading = document.createElement('p');
+      heading.className='collaboration-amend-title';
+      heading.innerHTML=rich.field(this.report,path+(isItem?'name':row.what?'what':'title'),original || '未命名事项');
+      this.fields.append(heading);
+      const existing = this.changes.get(key) || {};
+      const textFields = isItem ? {prog:'当周进展',blocker:'卡点'} : {progress:'本期反馈'};
+      this.inputs = {};
+      for (const [name,label] of Object.entries(textFields)) {
+        const field=document.createElement('div');
+        this.fields.append(field);
+        field.innerHTML='<b>'+label+'</b>';
+        const surface=document.createElement('div'); field.append(surface);
+        if (isLocked) {
+          surface.className='collaboration-saved-progress';
+          surface.innerHTML=rich.field(this.report,path+name,'未填写');
+          continue;
+        }
+        const quill=new global.Quill(surface,{formats:['bold','color'],modules:{toolbar:false,history:{userOnly:true}}});
+        quill.root.setAttribute('role','textbox');quill.root.setAttribute('aria-label',label);
+        const initial=rich.doc(this.report,path+name) || rich.legacy(row[name] || '');
+        const doc=Object.hasOwn(existing,name) ? existing.rich_text?.fields?.[name] || {ops:[{insert:existing[name]}]} : initial;
+        quill.setContents({ops:[...doc.ops,{insert:'\n'}]},'silent');
+        quill.history.clear();
+        const editor={name,quill,initial,composing:false};
+        editor.selection=global.ZHRichEditor.bindSelection(quill,()=>!this.saving && !this.workspace.closed,()=>editor.composing);
+        quill.root.addEventListener('compositionstart',()=>{editor.composing=true;editor.selection.hide();});
+        quill.root.addEventListener('compositionend',()=>{editor.composing=false;});
+        this.editors.push(editor);
+      }
+      const name = isItem?'actual_completion_date':'status';
+      const label = isItem?'实际完成时间':'反馈状态';
+      const wrapper=document.createElement('label');wrapper.textContent=label;
+      const statuses={open:'待处理',in_progress:'推进中',completed:'本人反馈完成'};
+      if (isLocked) {
+        const value=document.createElement('span');
+        value.textContent=isItem?row[name] || '未填写':statuses[row[name]] || '待处理';
+        wrapper.append(value);
+      } else {
+        const input=document.createElement(isItem?'input':'select');
+        if(isItem){input.type='date';input.max=this.workspace.config.today();}
+        else input.innerHTML=Object.entries(statuses).map(([code,text])=>'<option value="'+code+'">'+text+'</option>').join('');
+        input.value=existing[name] ?? row[name] ?? (isItem?'':'open');
+        this.inputs[name]=input;wrapper.append(input);
+      }
+      this.fields.append(wrapper);
+    }
+
+    capture() {
+      const current=this.current;
+      if(!current || current.isLocked)return;
+      const patch={index:current.index}, formats={}, rich=global.ZHRichText;
+      for(const {name,quill,initial} of this.editors){
+        quill.update('user');
+        const full=rich.normalize(quill.getContents()), value=rich.text(full).replace(/\n$/,'');
+        const doc=rich.slice(full,0,value.length);
+        if(JSON.stringify(doc)===JSON.stringify(initial))continue;
+        patch[name]=value;
+        if(doc.ops.some(op=>op.attributes))formats[name]=doc;
+        else if(initial.ops.some(op=>op.attributes))formats[name]=null;
+      }
+      for(const [name,input] of Object.entries(this.inputs)){
+        if(input.value!==(current.row[name] ?? (name==='status'?'open':'')))patch[name]=input.value;
+      }
+      if(Object.keys(formats).length)patch.rich_text={v:1,fields:formats};
+      if(Object.keys(patch).length===1)this.changes.delete(current.key);
+      else this.changes.set(current.key,patch);
+    }
+
+    async body() {
+      if(this.editors.some(editor=>editor.composing))throw new Error('请先完成当前文字输入。');
+      if(Object.values(this.inputs || {}).some(input=>!input.reportValidity()))return null;
+      this.capture();
+      const body={items:[],followups:[],...await this.additions.values()};
+      for(const entry of this.rows)if(this.changes.has(entry.key))body[entry.section].push(this.changes.get(entry.key));
+      if(!Object.values(body).some(rows=>rows.length))throw new Error('请先修改事项或追加协调、附件。');
+      return body;
+    }
+
+    canLeave() {
+      if (this.saving || this.editors.some(editor=>editor.composing) || this.additions.dirty()) return false;
+      this.capture();
+      return !this.changes.size;
+    }
+
+    destroy() {
+      this.additions?.destroy();
+      this.editors.forEach(editor=>editor.selection.hide());
+      this.panel.hidden=true;this.panel.replaceChildren();
+    }
+  }
+
+
   class Workspace {
     constructor(root, config) {
       this.root = root;
@@ -252,10 +407,14 @@
         + '<div data-collaboration-table></div><div data-next-month-table hidden></div>'
         + '<button type="button" class="btn ghost sm collaboration-add-item" data-open-item-form hidden>＋ 增加事项</button>'
         + '<div data-collaboration-items hidden></div><p class="collaboration-attachments" data-collaboration-attachments hidden></p><footer class="collaboration-footer plan-form-actions" hidden>'
-        + '<p data-collaboration-saved-info></p><button type="button" class="btn ghost" data-collaboration-result hidden>查看提交结果</button>'
-        + '<button type="button" class="btn ghost" data-collaboration-withdraw hidden>撤回周报并修改</button>'
+        + '<div class="collaboration-footer-info"><p data-collaboration-saved-info></p>'
+        + '<p id="collaboration-withdraw-reason" role="status" hidden></p></div>'
+        + '<button type="button" class="btn ghost" data-collaboration-result hidden>查看提交结果</button>'
+        + '<button type="button" class="btn ghost" data-collaboration-withdraw aria-describedby="collaboration-withdraw-reason" hidden>撤回周报并修改</button>'
+        + '<button type="button" class="btn primary" data-collaboration-amend hidden>修改其余内容并重提</button>'
         + '<button type="button" class="btn primary" data-collaboration-save-feedback hidden>保存本期反馈</button>'
-        + '<button type="button" class="btn primary" data-collaboration-publish hidden>保存并提交专业周报</button></footer></section>';
+        + '<button type="button" class="btn primary" data-collaboration-publish hidden>保存并提交专业周报</button>'
+        + '<section class="collaboration-amend-form" aria-label="修改已提交周报" data-collaboration-amend-form hidden></section></footer></section>';
       const find = selector => this.root.querySelector(selector);
       this.status = find('[data-collaboration-status]');
       this.noticeElement = find('[data-collaboration-notice]');
@@ -318,6 +477,10 @@
       this.saveFeedbackButton = find('[data-collaboration-save-feedback]');
       this.resultButton = find('[data-collaboration-result]');
       this.withdrawReportButton = find('[data-collaboration-withdraw]');
+      this.amendButton = find('[data-collaboration-amend]');
+      this.amendPanel = find('[data-collaboration-amend-form]');
+      this.amendButton.addEventListener('click', () => this.startAmendment());
+      this.withdrawReason = find('#collaboration-withdraw-reason');
       this.retryButton = find('[data-collaboration-retry]');
       this.copyButton = find('[data-collaboration-copy]');
       this.retryButton.addEventListener('click', () => this.reconnect());
@@ -343,7 +506,7 @@
       this.paint();
     }
 
-    canLeave() { return !this.publishing && !this.withdrawingReport && !this.savingItem && !this.savingFeedback && !this.confirmingMonth && !this.itemFormChanged() && !this.isComposing() && (!this.queue.length || this.persisted); }
+    canLeave() { return (!this.amendment || this.amendment.canLeave()) && !this.publishing && !this.withdrawingReport && !this.savingItem && !this.savingFeedback && !this.confirmingMonth && !this.itemFormChanged() && !this.isComposing() && (!this.queue.length || this.persisted); }
 
     canEdit() { return Boolean(this.state?.can_edit && this.state?.plan?.id === this.planId && !this.publishing && !this.withdrawingReport && !this.revoked); }
 
@@ -382,6 +545,7 @@
     failed(error) {
       if (error.status === 401 || error.status === 403) {
         this.revoked = true;
+        this.endAmendment(false);
         this.destroyEditors();
         this.table.replaceChildren();
         this.nextTable.replaceChildren();
@@ -429,6 +593,9 @@
       this.acceptedRequest = number;
       const previousReport = this.state?.report;
       this.state = next;
+      if (this.amendment && (!next.can_amend || String(next.report?.id) !== String(this.amendment.report.id))) {
+        this.endAmendment(false);
+      }
       if (previousReport && next.status === 'ready') this.writeError = '';
       if (!next.plan && !this.queue.length && (this.editors.size || this.planId !== undefined)) {
         this.destroyEditors();
@@ -437,7 +604,7 @@
       }
       if (!next.report) this.publishedReport = null;
       this.syncEditors();
-      if (next.report && String(next.report.id) !== String(previousReport?.id)) {
+      if (next.report && (String(next.report.id) !== String(previousReport?.id) || next.report.updated_at !== previousReport?.updated_at)) {
         this.config.onPublicationObserved?.();
       }
       for (const [cell, editor] of this.editors) {
@@ -970,6 +1137,57 @@
       }
     }
 
+    startAmendment() {
+      if (this.amendment || this.amendButton.disabled || !this.state?.can_amend || !this.state.amendment || !this.state.report) return;
+      this.amendment = new AmendmentForm(this,this.amendPanel);
+      this.paint();
+    }
+
+    endAmendment(focus) {
+      if (focus && this.amendment?.saving) return;
+      this.amendment?.destroy();
+      this.amendment = null;
+      this.amendAttempt = null;
+      if (focus && !this.closed) { this.paint(); this.amendButton.focus(); }
+    }
+
+    async saveAmendment() {
+      const form=this.amendment;
+      if (!form || form.saving || this.closed || !this.state?.can_amend) return;
+      form.saving=true;
+      form.message('');
+      try {
+        const changes=await form.body();
+        if (!changes || this.amendment!==form || this.closed) return;
+        form.panel.inert=true;
+        form.saveButton.textContent='正在重新提交…';
+        const signature=JSON.stringify(changes);
+        if (this.amendAttempt?.signature!==signature) {
+          this.amendAttempt={signature,body:{...changes,operation_id:uuid(),revision:form.revision,
+            report_version:form.version,report_id:String(form.report.id)}};
+        }
+        const number=++this.requestNumber;
+        const next=await this.request('amend',this.amendAttempt.body,this.controller.signal);
+        if (this.closed || this.amendment!==form) return;
+        this.endAmendment(false);
+        this.accept(next,number);
+        this.config.notify('修改已提交，原有销项记录已保留。');
+        await this.showResult();
+      } catch (error) {
+        if (this.closed || this.amendment!==form) return;
+        if (error.status===401 || error.status===403) this.failed(error);
+        else if (error.status===409) {
+          form.message(error.message+' 本页修改仍保留。请复制需保留的内容，取消修改后再打开最新周报核对。');
+          this.reconnect();
+        } else form.message(error.message || '暂时无法提交，请重试。');
+      } finally {
+        form.saving=false;
+        form.panel.inert=false;
+        form.saveButton.textContent='重新提交周报';
+        if (!this.closed) this.paint();
+      }
+    }
+
     async withdrawReport() {
       const report = this.state?.report;
       if (this.closed || this.withdrawingReport || this.withdrawReportButton.disabled || !report || !this.state.can_withdraw
@@ -1040,7 +1258,7 @@
       const itemPlan=this.selectedItemPlan();
       const current=this.state?.month_plans?.current || this.state?.plan;
       const isNext=this.activeMonth==='next';
-      const busy=this.savingItem || this.confirmingMonth || this.withdrawingReport || this.publishing;
+      const busy=Boolean(this.amendment || this.savingItem || this.confirmingMonth || this.withdrawingReport || this.publishing);
       const waiting=!!(this.queue.length || this.sending || this.isComposing());
       for(const button of this.monthButtons){
         const nextButton=button.dataset.planMonth==='next';
@@ -1099,7 +1317,6 @@
       else if (next.status !== 'ready') {
         state = next.status === 'published' ? 'saved' : 'blocked';
         text = statusMessages[next.status] || '当前周无法协同填报。';
-        if (next.withdraw_blocked) text += ' 这份周报已有事项申报，需联系管理员处理。';
       }
       else if (pending) { state = 'pending'; text = '正在同步至服务器…'; }
       if (pending && state !== 'pending') text += this.persisted ? ' 有未同步内容保存在当前浏览器。' : ' 有未同步内容仅在当前页面，请保留此页面。';
@@ -1137,11 +1354,18 @@
         const label = count ? '随专业周报提交 ' + count + ' 件已选附件。' : '可在本页上传并选入周报附件。';
         if (this.attachments.textContent !== label) this.attachments.textContent = label;
       }
-      this.resultButton.hidden = !next?.report;
+      this.amendButton.hidden = !next?.can_amend || Boolean(this.amendment);
+      this.amendButton.disabled = !this.online || Boolean(this.withdrawingReport || this.openingResult);
+      this.resultButton.hidden = !next?.report || Boolean(this.amendment);
       this.resultButton.disabled = Boolean(this.withdrawingReport);
-      this.withdrawReportButton.hidden = !next?.can_withdraw;
-      this.withdrawReportButton.disabled = !this.online || Boolean(this.withdrawingReport || this.publishing || this.openingResult || this.confirmingMonth
+      this.withdrawReportButton.hidden = !next?.report || Boolean(this.amendment);
+      this.withdrawReportButton.disabled = !next?.can_withdraw || !this.online || Boolean(this.withdrawingReport || this.publishing || this.openingResult || this.confirmingMonth
         || this.savingItem || this.sending || this.isComposing());
+      let reason = '';
+      if (next?.report && !next.can_withdraw) reason = next.withdraw_unavailable_reason || '当前无法撤回，请刷新数据核对。';
+      else if (next?.report && !this.online) reason = '连接中断，重新连接后可撤回。';
+      this.withdrawReason.hidden = !reason;
+      if (this.withdrawReason.textContent !== reason) this.withdrawReason.textContent = reason;
       const owner = this.root.querySelector('[data-collaboration-owner]');
       owner.textContent = next?.submitter_name ? '本周提交负责人 ' + next.submitter_name : '';
       const people = next?.presence || [];
@@ -1168,6 +1392,7 @@
 
     close() {
       this.closed = true;
+      this.endAmendment(false);
       for(const {selection} of Object.values(this.itemEditors))selection.hide();
       this.footer.remove();
       this.controller.abort();

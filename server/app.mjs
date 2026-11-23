@@ -122,8 +122,9 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   }
   for (const [route,action] of Object.entries({open:'open',mode:'mode','next-week':'nextWeek',items:'items','month-items':'monthItems',
     'confirm-month':'confirmMonth','withdraw-month':'withdrawMonth',change:'change','pending-followups':'pendingFollowups',
-    followups:'followups',coordination:'coordination',publish:'publish',withdraw:'withdraw',settings:'settings',catalog:'catalog'})) {
-    app.post('/api/weekly-collaboration/' + route, auth.requireUser, express.json({ limit: ['change','followups','coordination','items','month-items'].includes(route) ? '256kb' : '16kb' }), asyncRoute(async (req, res) => {
+    followups:'followups',coordination:'coordination',publish:'publish',withdraw:'withdraw',amend:'amend',settings:'settings',catalog:'catalog'})) {
+    const limit = route === 'amend' ? '2mb' : ['change','followups','coordination','items','month-items'].includes(route) ? '256kb' : '16kb';
+    app.post('/api/weekly-collaboration/' + route, auth.requireUser, express.json({limit}), asyncRoute(async (req, res) => {
       const data = await weeklyCollaboration[action](req.user, req.body ?? {});
       res.json({ data, error: null });
     }));

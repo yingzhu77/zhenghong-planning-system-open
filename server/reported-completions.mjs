@@ -8,6 +8,10 @@ const fail = (status, message) => { throw new HttpError(status, message, 'report
 const identity = (client, id) => client.query("SELECT set_config('app.current_user_id',$1,true)", [id]);
 const evidenceId = entry => JSON.stringify([entry.key, entry.ownerId]);
 
+export function lockReportEvidence(client,id) {
+  return client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['report-evidence:'+id]);
+}
+
 export function uniqueReportProgressEntries(report) {
   const seen = new Map();
   for (const entry of reportProgressEntries(report)) {
@@ -72,10 +76,11 @@ export async function protectReportedCompletionDates(client, existing, edits) {
     fail(409,'本期已有按实际完成时间自动销项的事项。请保留该日期，确需更正时联系管理员。');
 }
 
-export async function completeFromReport(client, user, report, collaborative = false) {
+export async function completeFromReport(client, user, report, collaborative = false, changedEntries = null) {
   if (!report?.id || report.author_id !== user.id) return;
   const reportedOn = shanghaiDate();
-  const entries = uniqueReportProgressEntries(report).filter(entry => (collaborative || entry.ownerId===user.id) && entry.progress.trim().length<=10000)
+  const entries = uniqueReportProgressEntries(report).filter(entry => (!changedEntries || changedEntries.has(evidenceId(entry)))
+    && (collaborative || entry.ownerId===user.id) && entry.progress.trim().length<=10000)
     .sort((a,b)=>a.key.localeCompare(b.key) || a.ownerId.localeCompare(b.ownerId));
   for (const entry of entries) {
     const {completedOn} = recognizeProgress({...entry, reportedOn});
@@ -95,6 +100,7 @@ export async function supplyReportedCompletionDate(pool, user, body) {
   return withIdentity(pool, user.id, async client => {
     const profile = await getProfile(client, user.id);
     if (profile?.role!=='pm' || profile.status!=='approved') fail(403,'当前账号不能补填实际完成日期。');
+    await lockReportEvidence(client,id);
     const report = (await client.query('SELECT id,project_id,author_id,updated_at,updated_at::text AS evidence_revision,submitted_at,biz FROM public.reports WHERE id=$1',[id])).rows[0];
     const entry = report && uniqueReportProgressEntries(report).find(entry => entry.key===key && entry.ownerId===user.id);
     if (!entry) fail(403,'只能为本人承办且已提交的事项补日期。');

@@ -35,7 +35,7 @@ const denied = error => error.status === 403;
 const conflict = error => error.status === 409;
 const collaborationGuard = error => error.code === 'P3801' || error.status === 409;
 
-async function fixture(t, through = 49) {
+async function fixture(t, through = 52) {
   const database = await initializedDatabase({through:38});
   t.after(() => database.close());
   const admin = testPool(database, null);
@@ -109,6 +109,9 @@ async function fixture(t, through = 49) {
     if(through!==48)await database.exec(await readFile(new URL('../db/049-filling-text-format.sql',import.meta.url),'utf8'));
   };
   if (through >= 48) await upgradeFormatting();
+  for (const file of ['050-weekly-actual-completion-date.sql','051-live-report-references.sql','052-weekly-report-amendment.sql']) {
+    if (through>=Number(file.slice(0,3))) await database.exec(await readFile(new URL('../db/'+file,import.meta.url),'utf8'));
+  }
   return { database, admin, pool, upgrade, upgradeItems, upgradeMonths, upgradeWithdrawals, upgradeSupplements, upgradeFollowups, upgradeOutgoing, upgradeFormatting,
     service:createWeeklyCollaboration(pool) };
 }
@@ -201,7 +204,10 @@ test('本周负责人可撤回已提交周报，保留共享稿和附件，组�
     period:current,attachment_ids:[attachment]});
   const published=await publish(draft.revision);
   assert.equal(published.can_withdraw,true);
-  assert.equal((await service.open(retailPeer,scope)).can_withdraw,false);
+  assert.equal(published.withdraw_unavailable_reason,'');
+  const memberState=await service.open(retailPeer,scope);
+  assert.equal(memberState.can_withdraw,false);
+  assert.match(memberState.withdraw_unavailable_reason,/仅本周指定的提交负责人/);
   const reportId=String(published.report.id);
   const request={...scope,report_id:reportId,revision:published.revision,operation_id:randomUUID()};
   await assert.rejects(service.withdraw(retailPeer,request),denied);
@@ -259,7 +265,10 @@ test('本周负责人可撤回已提交周报，保留共享稿和附件，组�
     completion_date:current,completion_note:'匿名已完工证据'});
   const approval=await reviewCompletion(f.pool,operator,{id:completion.id,expected_revision:completion.revision,decision:'approve'});
   assert.equal(approval.status,'approved');
-  assert.equal((await service.open(retailLead,scope)).can_withdraw,false);
+  const afterApproval=await service.poll(retailLead,{...scope,since_revision:republished.revision,since_cursor:republished.cursor});
+  assert.equal(afterApproval.revision,republished.revision);
+  assert.equal(afterApproval.can_withdraw,false);
+  assert.match(afterApproval.withdraw_unavailable_reason,/关联完成或延期申报/);
   await assert.rejects(service.withdraw(retailLead,{...scope,revision:republished.revision,report_id:String(republished.report.id),
     operation_id:randomUUID()}),conflict);
   assert.equal((await readReport(republished.report.id)).length,1);
@@ -273,8 +282,31 @@ test('本周负责人可撤回已提交周报，保留共享稿和附件，组�
   const oldReport=await service.publish(retailLead,{...history,plan_id:oldPlan.id,
     revision:oldDraft.revision,operation_id:randomUUID()});
   assert.equal(oldReport.can_withdraw,false);
+  assert.match(oldReport.withdraw_unavailable_reason,/北京时间当前报告周/);
   await assert.rejects(service.withdraw(retailLead,{...history,report_id:String(oldReport.report.id),
     revision:oldReport.revision,operation_id:randomUUID()}),conflict);
+});
+
+test('本周自动销项通过周报证据引用保留，负责人可读出撤回受限原因',async t=>{
+  const f=await fixture(t),{service}=f;
+  const {current}=await currentWeekAndSiblings(f), scope=inWeek(independent,current);
+  const plan=await confirmMonthlyPlan(f.pool,engineering,{project_id:scope.project_id,line:scope.line,month:current.slice(0,7),
+    items:[{...item('自动销项事项'),due:current}]});
+  await service.settings(operator,{...scope,submitter_id:engineering.id});
+  const ready=await service.change(engineering,{...scope,plan_id:plan.id,cell:progressCell,
+    update:edit(current+'已完成。'),operation_id:randomUUID()});
+  const published=await service.publish(engineering,{...scope,plan_id:plan.id,revision:ready.revision,operation_id:randomUUID()});
+  const evidence=(await f.admin.query(`SELECT report_id,source_snapshot->'completion_feedback'->>'report_id' AS evidence_report_id,status
+    FROM public.completion_requests WHERE source_key=$1`,['monthly:'+scope.project_id+':'+plan.id+':'+sourceId])).rows;
+  assert.deepEqual(evidence,[{report_id:null,evidence_report_id:String(published.report.id),status:'approved'}]);
+  assert.equal(published.can_withdraw,false);
+  assert.equal(published.withdraw_blocked,true);
+  assert.match(published.withdraw_unavailable_reason,/自动销项/);
+  await assert.rejects(service.withdraw(engineering,{...scope,report_id:published.report.id,revision:published.revision,operation_id:randomUUID()}),
+    error=>error.status===409 && /自动销项/.test(error.message));
+  const reopened=await service.open(engineering,scope);
+  assert.equal(reopened.report.id,published.report.id);
+  assert.equal(reopened.revision,published.revision);
 });
 
 test('已确认月计划保留原事项与历史周报，组员临时事项随负责人提交同步且可重新提报',async t=>{

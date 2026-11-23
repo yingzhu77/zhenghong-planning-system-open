@@ -189,10 +189,72 @@
 [data-month-plan-status]:empty {
   display: none;
 }
-.collaboration-footer p {
-  margin: 0 auto 0 0;
+.collaboration-footer-info {
+  flex: 1 1 16em;
+}
+.collaboration-footer-info p {
+  margin: 0;
   color: #52657a;
 }
+[data-amend-additions] details {
+  margin-block: .7rem;
+}
+[data-amend-additions] summary {
+  cursor: pointer;
+}
+[data-additions-rows] fieldset {
+  min-width: 0;
+  margin: .7rem 0;
+  padding: .8rem;
+  border: 1px solid #d8e3f0;
+  border-radius: 8px;
+}
+[data-additions-files] label {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.collaboration-amend-form [data-additions-files] input[type="checkbox"] {
+  width: 1.1rem;
+  height: 1.1rem;
+  min-height: 0;
+  flex: none;
+}
+.collaboration-amend-form {
+  flex: 1 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid #cfdae7;
+  border-radius: 8px;
+  background: white;
+}
+.collaboration-amend-form[hidden] { display: none; }
+.collaboration-amend-form h3, .collaboration-amend-title { margin: 0 0 8px; }
+.collaboration-amend-form select { max-width: 100%; }
+.collaboration-amend-form [data-amend-fields] {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.collaboration-amend-form [data-amend-fields] label,
+.collaboration-amend-form [data-amend-row] { display: block; }
+.collaboration-amend-form [data-amend-fields] label > * { display: block; }
+.collaboration-amend-form .ql-container {
+  height: auto;
+  border: 1px solid #bacbe0;
+  border-radius: 6px;
+  font: inherit;
+}
+.collaboration-amend-form .ql-editor {
+  height: auto;
+  min-height: 3.5em;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.collaboration-amend-form .ql-container:focus-within { outline: 2px solid #3973b5; }
 .collaboration-attachments {
   margin: 10px 0 0;
   color: #52657a;
@@ -242,6 +304,14 @@
   margin: 0 0 10px;
 }
 @media (max-width: 700px) {
+  .collaboration-footer-info {
+    flex-basis: 100%;
+  }
+  .plan-form-actions.collaboration-footer > .btn {
+    flex: 1 1 auto;
+    min-width: max-content;
+    white-space: nowrap;
+  }
   .collaboration-table colgroup,
   .collaboration-table thead {
     display: none;

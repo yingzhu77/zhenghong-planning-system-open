@@ -137,7 +137,7 @@
   };
   var collaborationPromise, collaborationEditorPromise;
   global.PlanningBoot.ensureWeeklyCollaboration=function(edit){
-    if(!collaborationPromise)collaborationPromise=Promise.all([style(assets['weekly-collaboration.css']),script(assets['weekly-collaboration.js'])])
+    if(!collaborationPromise)collaborationPromise=Promise.all([style(assets['weekly-collaboration.css']),script(assets['weekly-collaboration.js']),script(assets['weekly-amendment-additions.js'])])
       .catch(function(error){collaborationPromise=null;throw error;});
     if(!edit)return collaborationPromise;
     if(!collaborationEditorPromise)collaborationEditorPromise=global.PlanningBoot.ensureEditor()
