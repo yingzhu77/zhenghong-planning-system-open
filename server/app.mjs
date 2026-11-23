@@ -21,6 +21,7 @@ import { projectPlanStatistics } from './project-plan-statistics.mjs';
 import { addProjectReportingProfession, grantProjectReportingProfession, listProjectReportingGrants } from './project-reporting-professions.mjs';
 import { listReportScopes } from './report-scopes.mjs';
 import { createWeeklyCollaboration } from './weekly-collaboration.mjs';
+import { referenceState, saveReference, liveReferences } from './report-reference.mjs';
 import { managementRead, withManagementRead } from './management-read.mjs';
 import { loadSchemePreview } from './scheme-protection.mjs';
 import { uploadReportAttachment, listReportAttachments, loadReportAttachment, discardReportAttachment, discardInaccessibleReportDrafts } from './report-attachments.mjs';
@@ -113,6 +114,12 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   app.post('/api/report-scopes/list', auth.requireUser, express.json({limit:'16kb'}), asyncRoute(async(req,res)=>{
     res.json({data:await listReportScopes(pool,req.user,req.body || {}),error:null});
   }));
+  for (const [route,read] of Object.entries({state:referenceState,save:saveReference,live:liveReferences})) {
+    app.post('/api/report-reference/'+route,auth.requireUser,express.json({limit:route==='save'?'2mb':'16kb'}),asyncRoute(async(req,res)=>{
+      const data=await read(pool,req.user,req.body,weeklyCollaboration);
+      res.set('Cache-Control','no-store').json({data,error:null});
+    }));
+  }
   for (const [route,action] of Object.entries({open:'open',mode:'mode','next-week':'nextWeek',items:'items','month-items':'monthItems',
     'confirm-month':'confirmMonth','withdraw-month':'withdrawMonth',change:'change','pending-followups':'pendingFollowups',
     followups:'followups',coordination:'coordination',publish:'publish',withdraw:'withdraw',settings:'settings',catalog:'catalog'})) {

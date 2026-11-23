@@ -236,6 +236,7 @@
       this.root.innerHTML = '<section class="card plan-form-section collaboration-panel collaboration-entry" aria-labelledby="collaboration-title">'
         + '<header class="cardhd plan-section-head"><h3 id="collaboration-title">二、当月计划填报</h3>'
         + '<button type="button" class="btn ghost sm" data-collaboration-reference>查看其他专业填报</button></header>'
+        + (this.config.shareLive?'<p class="muted">本周正文同步后，同项目有权提报人可在提交前只读查看。</p>':'')
         + '<div class="monthly-plan-toolbar"><div class="actions">'
         + '<button type="button" class="btn primary" data-plan-month="current" aria-pressed="true">本月</button>'
         + '<button type="button" class="btn" data-plan-month="next" aria-pressed="false" hidden>准备下月</button>'

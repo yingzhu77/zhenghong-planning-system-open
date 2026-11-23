@@ -410,6 +410,117 @@
   /* ================= 草稿（本地暂存，防止误刷新丢失填报内容） ================= */
 
   var draftAutosaveTimer = null;
+  var liveDraftWriters = new Map();
+  function ordinaryReferenceScope() {
+    if (S.view !== 'form' || S.profile?.role !== 'pm' || S.profile.status !== 'approved' || !S.pmProject
+      || S.pmReport || S.pmLegacyReportConflict || !canCapturePMDraft()) return null;
+    var mode = inlineCollaborationMode();
+    if (mode && mode !== 'unconfigured') return null;
+    var week = window.PlanningWindows?.periodStart(S.pmPeriod);
+    if (!week || week!==window.PlanningWindows.periodStart(currentPeriod())) return null;
+    return {project_id:S.pmProject, line:S.pmLine || LINE_ALL, report_scope_id:S.pmScopeId || null, week:week};
+  }
+  function liveDraftWriter(scope) {
+    var key = JSON.stringify([S.uid,scope.project_id,scope.line,scope.report_scope_id,scope.week]);
+    var writer = liveDraftWriters.get(key);
+    if (!writer) {
+      var base=S.draft?.livePreviewBase;
+      var revision=base?.scope===key && Number.isSafeInteger(base.revision) ? base.revision : 0;
+      var ackKey='zh_live_preview_ack:'+key;
+      if(base?.scope===key && base.tag)try {
+        var ack=JSON.parse(localStorage.getItem(ackKey));
+        if (ack?.tag===base.tag && Number.isSafeInteger(ack.revision)) revision=Math.max(revision,ack.revision);
+      } catch (_) {}
+      writer = {key:key, ackKey:ackKey, scope:scope, uid:S.uid, epoch:dataEpoch, revision:revision, checked:false, sending:false,
+        pending:null, saved:null, notice:'', conflict:false, retry:null};
+      liveDraftWriters.set(key,writer);
+    }
+    return writer;
+  }
+  function referenceBody(draft) {
+    function rows(list, fields, formatted) {
+      return (list || []).filter(function(row){return row && fields.some(function(k){return String(row[k] || '').trim();});}).map(function(row){
+        var values = {}, mapping = {};
+        fields.forEach(function(k){ if (typeof row[k] === 'string' && row[k]) values[k]=row[k]; });
+        formatted.forEach(function(k){mapping[k]=k;});
+        if (row.project_id) values.project_id=row.project_id;
+        return richCopy(row,values,mapping);
+      });
+    }
+    var record = richCollect({biz:{
+      nodes:rows(draft.bizNodes,['name','plan','forecast','prog'],['name','prog']),
+      items:rows(draft.bizItems,['mod','name','due','prog','blocker','actual_completion_date'],['mod','name','prog','blocker']),
+      handover:rows(draft.bizHand,['to','what','due'],['what']),
+      followups:rows(draft.followupRows,['title','what','due','effective_due','status','progress','owner_name','source_author','source_period','source_type'],['what','progress'])
+    },coord_items:rows(draft.coordRows,['who','what','by'],['what'])});
+    return Object.assign({}, record.biz, {coord_items:record.coord_items,rich_text:record.rich_text || {v:1,fields:{}}});
+  }
+  function showLiveDraftStatus(writer) {
+    var label = document.getElementById('liveReportSyncStatus');
+    if (!label || !label.dataset || label.dataset.key !== writer.key) return;
+    label.textContent = writer.notice;
+    var retry = document.getElementById('liveReportSyncRetry');
+    if (retry) retry.hidden = !writer.conflict;
+  }
+  function writerCurrent(writer) {
+    return writer.epoch === dataEpoch && writer.uid === S.uid && liveDraftWriters.get(writer.key) === writer;
+  }
+  async function flushLiveDraft(writer) {
+    if (!writerCurrent(writer) || writer.sending || writer.conflict || !writer.pending || writer.pending === writer.saved) return;
+    writer.sending = true;
+    clearTimeout(writer.retry);
+    writer.retry=null;
+    var sent = writer.pending, tag=writer.pendingTag, repeat = false;
+    try {
+      if (!writer.checked) {
+        var state = await referenceRequest('state',writer.scope);
+        if (!writerCurrent(writer)) return;
+        if (state.status !== 'editable') {
+          writer.notice = state.status === 'submitted' ? '本周已提交。' : '本周由专业协同填报。';
+          return;
+        }
+        if (writer.replace) { writer.revision=state.revision; writer.replace=false; }
+        writer.checked=true;
+      }
+      var result = await referenceRequest('save',Object.assign({expected_revision:writer.revision},writer.scope,JSON.parse(sent)));
+      if (!writerCurrent(writer)) return;
+      writer.revision=result.revision;
+      writer.saved=sent;
+      repeat=writer.pending!==sent;
+      // Acknowledge exactly this local snapshot without rewriting a newer tab's draft.
+      var acknowledgedTag = repeat ? tag : writer.pendingTag;
+      if(acknowledgedTag)try {
+        localStorage.setItem(writer.ackKey,JSON.stringify({tag:acknowledgedTag,revision:writer.revision}));
+      } catch (_) {}
+      writer.notice=repeat?'正在同步本周正文…':'本周正文已同步 · '+fmtTime(result.updated_at || new Date().toISOString());
+    } catch (error) {
+      if (!writerCurrent(writer)) return;
+      writer.conflict=error.status===409 && error.code==='report_reference_conflict';
+      writer.notice=writer.conflict ? '其他窗口已更新共享预览，本机草稿已保留。' : (error.message || '正文尚未同步。');
+      if (!error.status || error.status>=500) {
+        var active=ordinaryReferenceScope();
+        if (active && liveDraftWriter(active)===writer) writer.retry=setTimeout(function(){writer.retry=null;flushLiveDraft(writer);},10000);
+      } else { writer.checked=false; }
+    } finally {
+      writer.sending=false;
+      if(writerCurrent(writer))showLiveDraftStatus(writer);
+      if(repeat)flushLiveDraft(writer);
+    }
+  }
+  function syncLiveDraft(draft) {
+    var scope = ordinaryReferenceScope();
+    if (!scope) return;
+    var writer=liveDraftWriter(scope), body=referenceBody(draft);
+    if (!writer.revision && !writer.pending && ![body.nodes,body.items,body.handover,body.followups,body.coord_items].some(function(list){return list.length;})) return;
+    var serialized=JSON.stringify(body);
+    writer.pendingTag=draft.livePreviewBase?.tag;
+    if(writer.saved===serialized && writer.pending===serialized)return;
+    if(writer.pending===serialized && (writer.sending || writer.scheduled || writer.retry))return;
+    writer.pending=serialized;
+    if(!writer.conflict){writer.notice='正在同步本周正文…';showLiveDraftStatus(writer);}
+    clearTimeout(writer.scheduled);
+    writer.scheduled=setTimeout(function(){writer.scheduled=null;flushLiveDraft(writer);},220);
+  }
   function pmDraftScope() {
     return JSON.stringify([dataEpoch,S.uid,S.pmProject,S.pmPeriod,S.pmLine || '',S.pmScopeId || '',S.view]);
   }
@@ -486,19 +597,26 @@
       if(coordination?.dirty)payload.weeklyCoordination={scope:coordination.scope,rows:coordination.rows,revision:coordination.baseRevision};
       else if(!coordination && prev.weeklyCoordination?.scope===followupDraftScope())payload.weeklyCoordination=prev.weeklyCoordination;
       if(window.MonthlyPlans && window.MonthlyPlans.planReferences){var monthlyReferences=window.MonthlyPlans.planReferences();if(Object.keys(monthlyReferences).length)payload.monthlyPlanReferences=monthlyReferences;}
+      var liveScope=ordinaryReferenceScope();
+      if(liveScope){
+        var writer=liveDraftWriter(liveScope);
+        payload.livePreviewBase={scope:writer.key,revision:writer.revision,tag:prev.livePreviewBase?.tag};
+      }
       /* 内容没变就不写：否则每次进个人中心都会刷新草稿时间戳 */
       var rawPrev = null;
       try { rawPrev = localStorage.getItem(draftKey()); } catch (e2) {}
       if (rawPrev) {
         try {
           var pd = JSON.parse(rawPrev);
-          if (pd) { var savedTime=pd.ts; delete pd.ts; if (JSON.stringify(pd) === JSON.stringify(payload)) {setDraftStatus('本机草稿已保存（未提交） · '+fmtTime(savedTime),'saved');return true;} }
+          if (pd) { var savedTime=pd.ts; delete pd.ts; if (JSON.stringify(pd) === JSON.stringify(payload)) {setDraftStatus('本机草稿已保存（未提交） · '+fmtTime(savedTime),'saved');syncLiveDraft(payload);return true;} }
         } catch (e2) { /* 旧格式草稿，直接覆盖 */ }
       }
+      if(payload.livePreviewBase)payload.livePreviewBase.tag=reporterSourceId();
       payload.ts = Date.now();
       localStorage.setItem(draftKey(), JSON.stringify(payload));
       S.draft = payload;
       setDraftStatus('本机草稿已保存（未提交） · '+fmtTime(payload.ts),'saved');
+      syncLiveDraft(payload);
       return true;
     } catch (e) { setDraftStatus('本机草稿保存失败，请提交或复制内容后再离开。','error');return false; }
   }
@@ -1130,11 +1248,14 @@
     });
     var doc={ops:ops};return {text:rt.text(doc),doc:doc};
   }
-  async function reporterRequest(url, body) {
+  async function reporterRequest(url, body, signal) {
     try {
-      var response = await fetch(url, body===undefined?{method:'GET',credentials:'same-origin'}:{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      var options=body===undefined?{method:'GET',credentials:'same-origin'}:{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+      if(signal)options.signal=signal;
+      var response = await fetch(url, options);
       var result = await response.json();
       if (!response.ok && !result.error) result.error = {message:'请求失败（HTTP ' + response.status + '）'};
+      if(result.error)result.error.status=response.status;
       return result;
     } catch (error) { return {error:{message:'无法连接服务器，请检查网络后重试。'}}; }
   }
@@ -1166,19 +1287,29 @@
   function reportReferenceContext() {
     return {key:JSON.stringify([S.uid,dataEpoch,S.pmProject,S.pmPeriod,S.pmLine,S.pmScopeId || '',S.view]),
       canRead:!!(S.uid && S.profile && S.profile.role==='pm' && S.profile.status==='approved' && S.view==='form' && S.pmProject),
-      uid:S.uid,projectIds:pmScopeProjectIds().map(String),readableProjects:S.projects.map(function(p){return {id:p.id};}),
+      uid:S.uid,projectId:S.pmProject,reportScopeId:S.pmScopeId || null,projectIds:pmScopeProjectIds().map(String),readableProjects:S.projects.map(function(p){return {id:p.id};}),
       projectName:S.pmReportScope && S.pmReportScope.name || projName(S.pmProject),period:S.pmPeriod,
       reference:S.pmReport && S.pmReport.submitted_at || todayISO()};
   }
-  async function loadReferenceReports(context) {
+  async function referenceRequest(action, body, signal) {
+    var response = await fetch('/api/report-reference/'+action,{method:'POST',credentials:'same-origin',signal:signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    var result = await response.json();
+    if (!response.ok || result.error) throw Object.assign(new Error(result.error?.message || '读取或同步周报失败。'),{status:response.status,code:result.error?.code});
+    return result.data;
+  }
+  function loadLiveReferences(context,week,signal) {
+    return referenceRequest('live',{project_id:context.projectId,report_scope_id:context.reportScopeId,week:week},signal);
+  }
+  async function loadReferenceReports(context,signal) {
     var results=await Promise.all(context.projectIds.map(function(pid){
       return reporterRequest('/api/db',{table:'reports',operation:'select',
         columns:'id,project_id,period,author_id,author_name,line,submitted_at,updated_at,report_scope_id,scope_project_ids,scope_week,biz,rich_text,node_items,change_text,dev_text,dev_level,dev_impact,impact,projection,speed_items,effect_items,next_items,commit_items,coord_items,coord,decision,node_name,node_plan,node_forecast,self_speed,self_effect',
-        filters:[{column:'project_id',value:pid}],order:[{column:'submitted_at',ascending:false}],limit:5000});
+        filters:[{column:'project_id',value:pid}],order:[{column:'submitted_at',ascending:false}],limit:5000},signal);
     }));
     var rows=[],seen=new Set();
     results.forEach(function(result){
-      if(result.error)throw new Error(result.error.message || '已提交填报读取失败，请重试。');
+      if(result.error)throw Object.assign(new Error(result.error.message || '已提交填报读取失败，请重试。'),{status:result.error.status});
       result.data.forEach(function(row){if(!seen.has(row.id)){seen.add(row.id);rows.push(row);}});
     });
     return {rows:rows,truncated:results.some(function(result){return result.data.length===5000;})};
@@ -1278,8 +1409,9 @@
   }
   function configureReporter() {
     if(window.MeetingController)window.MeetingController.configure({getContext:meetingContext,displayUrl:assetUrl('meeting-display.html'),notify:toast});
-    if(window.ReportReference)window.ReportReference.configure({getContext:reportReferenceContext,loadReports:loadReferenceReports,
-      projectName:projName,snapshotHtml:function(report){return reportSnapshotHtml(report,{reference:true});}});
+    if(window.ReportReference)window.ReportReference.configure({getContext:reportReferenceContext,loadReports:loadReferenceReports,loadLive:loadLiveReferences,
+      projectName:projName,snapshotHtml:function(report){return reportSnapshotHtml(report,{reference:true});},
+      draftHtml:function(report){return reportSnapshotHtml(report,{reference:true,draft:true});}});
     if(window.PlanningAI)window.PlanningAI.configure({getContext:planningAIContext,request:planningAIRequest,memoryRequest:planningAIMemoryRequest,onApply:planningAIApply,onUndo:planningAIUndo,onViewDraft:function(options){if(options && options.month && window.MonthlyPlans)window.MonthlyPlans.aiView(options.month);var target=options && options.month && document.querySelector('[data-plan-month="'+options.month+'"]') || document.querySelector('[data-rich-editor-for="bi_pg_0"]') || document.getElementById('bi_pg_0');if(target)target.scrollIntoView({behavior:'smooth',block:'center'});},notify:toast});
     if(window.BaselineCore)window.BaselineCore.configure({S:S,esc:esc,richItem:richItem,weekWindow:reportWindow,
       reportedStatus:function(key,options){return window.CompletionReview?.reportedStatus?.(key,options) || '';},
@@ -1515,6 +1647,8 @@
   function resetPageData() {
     if(window.MeetingController)window.MeetingController.stop();
     if(window.ReportReference)window.ReportReference.close();
+    liveDraftWriters.forEach(function(writer){clearTimeout(writer.retry);clearTimeout(writer.scheduled);});
+    liveDraftWriters.clear();
     if(window.PlanningAI)window.PlanningAI.reset();
     planningAITransactions.clear();S.planningAIEntries=[];
     if(window.ManagementReader)window.ManagementReader.reset();
@@ -1722,6 +1856,7 @@
     if (transition && S.pmScopeTransition === transition) S.pmScopeTransition = null;
     markPMRenderedScope();
     renderShell();
+    if(S.draftRestored && S.draft)syncLiveDraft(S.draft);
     return true;
   }
 
@@ -2405,7 +2540,7 @@
     var period=settings?currentPeriod():S.pmPeriod || currentPeriod();
     var week=window.PlanningWindows.periodStart(period);
     var key=inlineCollaborationKey();
-    return {mode:settings?'settings':'editor',scope:scope,uid:S.uid,period:period,
+    return {mode:settings?'settings':'editor',scope:scope,uid:S.uid,period:period,shareLive:week===window.PlanningWindows.periodStart(currentPeriod()),
       week:week,
       attachmentIds:function(){return window.ReportAttachments ? window.ReportAttachments.ids() : [];},
       attachmentBusy:attachmentBusy,
@@ -2503,8 +2638,11 @@
     var allowed = (!commercial || canReportBizLine(S.pmLine)) && !(dataState.reportScopes && dataState.reportScopes.error)
       && !S.pmLegacyReportConflict && (!professionalPMScope() || canReportResidentialLine(S.pmLine,S.pmProject))
       && !projectReportingGrantReadFailed(S.pmProject,S.pmLine) && (!cur || !cur.author_id || cur.author_id===S.uid);
+    var scope=allowed && ordinaryReferenceScope(), writer=scope && liveDraftWriter(scope);
     return '<footer class="plan-form-actions" aria-label="填报保存与提交">'
-      + '<div class="plan-draft-note" id="planDraftStatus" role="status">本机草稿仅保存在当前浏览器；提交后才保存到服务器。</div>'
+      + '<div><div class="plan-draft-note" id="planDraftStatus" role="status">草稿自动保存在本机。</div>'
+      + (writer?'<small>本周正文自动同步，同项目有权提报人可在提交前只读查看。</small> <small id="liveReportSyncStatus" role="status" data-key="'+esc(writer.key)+'">'+esc(writer.notice)+'</small> '
+        +'<button type="button" class="btn ghost sm" id="liveReportSyncRetry"'+(writer.conflict?'':' hidden')+' onclick="App.replaceLivePreview()">用本机正文更新共享预览</button>':'')+'</div>'
       + '<div class="plan-action-buttons"><button type="button" class="btn ghost" onclick="App.saveDraftNow()">保存本机草稿</button>'
       + '<button type="button" class="btn primary" onclick="App.submitReport()"' + (allowed ? '' : ' disabled') + '>'
       + (!allowed ? (S.pmLegacyReportConflict?'请先核对原专业记录':cur && cur.author_id!==S.uid?'由原填报人更新':'填报范围尚未就绪') : commercial ? (cur ? '重新提交（' + esc(S.pmLine) + '）' : '提交本模块直报') : (cur ? '重新提交本期直报' : '提交本期直报'))
@@ -3032,6 +3170,10 @@
     if(r.report_scope_id)html+='<p class="notice" data-report-scope="'+esc(r.report_scope_id)+'">统一范围报告：'+esc(reportScopeTitle(r))+' · 成员项目：'
       +esc((r.scope_project_ids || []).map(projName).join('、'))+'。本页显示原保存的整组内容，各事项按原记录标明来源。</p>';
     if (isCom(r.project_id) || bizOf(r).form_version === 2 || bizOf(r).weekly_collaboration) {
+      if(options?.draft && r.baseline_nodes?.length)html+=section('本周核心节点计划',list(r.baseline_nodes,function(node){
+        return esc(node.name)+reportItemSourceHtml(r,node)+' · 计划：'+esc(sd(node.plan))
+          +(node.forecast?' · 预计：'+esc(sd(node.forecast)):'')+(node.standard?'<br>完成标准：'+esc(node.standard):'');
+      }));
       html += section('本月核心节点', list(nodesOf(r), function (n) {
         return richItem(n, 'name') + reportItemSourceHtml(r,n) + ' · 计划：' + esc(sd(n.plan)) + '<br>进展：' + richItem(n, 'prog', n.prog || '未填写');
       }));
@@ -3064,9 +3206,18 @@
       return x && [x.who, x.what, x.by].some(function (value) { return String(value || '').trim(); });
     });
     html += section('需要协调', list(coords, function (x) { return esc(x.who || '未指定') + '：' + richItem(x, 'what') + reportItemSourceHtml(r,x) + ' · 最晚 ' + esc(sd(x.by)); }) || richItem(r, 'coord'));
-    if (window.ReporterTasks) html += window.ReporterTasks.snapshotHtml(r);
-    if (window.CompletionReview) html += window.CompletionReview.snapshotsHtml(r);
-    if (window.ReportAttachments) html += window.ReportAttachments.snapshotHtml(r, {linksOnly:!!(options && options.reference)});
+    if (options?.draft) {
+      var feedback = bizOf(r).followups || [];
+      if(feedback.length)html+=section('同步事项与本周反馈',list(feedback,function(row){
+        var status = {open:'待处理',in_progress:'推进中',completed:'已完成'}[row.status] || '';
+        return '<b>'+esc(row.title || '同步事项')+'</b> '+esc(row.owner_name || '')+'<br>'+richItem(row,'what')
+          +'<br>最晚时间：'+esc(sd(row.effective_due || row.due))+' · '+esc(status)+'<br>本期进展：'+richItem(row,'progress',row.progress || '未填写');
+      }));
+    } else {
+      if (window.ReporterTasks) html += window.ReporterTasks.snapshotHtml(r);
+      if (window.CompletionReview) html += window.CompletionReview.snapshotsHtml(r);
+      if (window.ReportAttachments) html += window.ReportAttachments.snapshotHtml(r, {linksOnly:!!(options && options.reference)});
+    }
     return html;
   }
   function reportHistoryHtml(r) {
@@ -5419,7 +5570,13 @@
         ['项目', '节点', '关键标记', '层级', '完成标准', '主责部门', '计划（引导）', '本周预计', '较计划', '灯号'], rows);
     },
 
-    saveDraftNow: function () { snapDraft(); var saved=saveDraft();toast(saved?'本机草稿已保存，尚未提交服务器':'本机草稿保存失败，请复制内容或提交',saved?undefined:'err'); },
+    saveDraftNow: function () { snapDraft(); var saved=saveDraft();toast(saved?'本机草稿已保存，尚未正式提交':'本机草稿保存失败，请复制内容或提交',saved?undefined:'err'); },
+    replaceLivePreview: function () {
+      var scope=ordinaryReferenceScope(), writer=scope && liveDraftWriter(scope);
+      if(!writer?.conflict)return;
+      writer.checked=false;writer.replace=true;writer.conflict=false;writer.saved=null;
+      snapDraft();saveDraft();
+    },
     openPlanningAI: async function () {
       clearTimeout(draftAutosaveTimer);
       snapDraft();

@@ -339,6 +339,10 @@
 !/db/048-reported-completion.sql
 !/db/049-filling-text-format.sql
 !/db/050-weekly-actual-completion-date.sql
+!/db/051-live-report-references.sql
+!/server/report-reference.mjs
+!/tests/report-reference-api.test.mjs
+!/tests/live-report-reference-permissions.test.mjs
 !/server/progress-status.mjs
 !/server/reported-completions.mjs
 !/tests/reported-completions.test.mjs

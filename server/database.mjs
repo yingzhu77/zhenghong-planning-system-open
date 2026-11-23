@@ -118,11 +118,11 @@ export function buildQuery(input) {
   return { text, values: params };
 }
 
-export async function withIdentity(pool, userId, callback) {
+export async function withIdentity(pool, userId, callback, { repeatableReadOnly = false } = {}) {
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, '请先登录');
   const client = await pool.connect();
   try {
-    await client.query('BEGIN');
+    await client.query(repeatableReadOnly ? 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
     await client.query("SELECT set_config('app.current_user_id',$1,true)", [userId]);
     const result = await callback(client);
     await client.query('COMMIT');

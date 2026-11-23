@@ -224,10 +224,22 @@ function reportFields(draft, plan, scoped) {
   return {items, fields};
 }
 
+function currentRoomPlan(draft,current) {
+  if (draft.unplanned_items!=null || current.confirmed && !current.items.length && !draft.plan_id && !draft.shared_monthly_plan_id)
+    return {status:'ready',plan:{id:null,shared:false,unplanned:true,items:draft.unplanned_items ?? [],project_type:current.project_type,month:current.month}};
+  if (current.unavailable && (!current.confirmed || draft.shared_monthly_plan_id)) return {status:'month_access_changed',plan:null};
+  if ((draft.plan_id && current.confirmed_id!==draft.plan_id)
+    || (draft.shared_monthly_plan_id && current.id!==draft.shared_monthly_plan_id)) return {status:'plan_changed',plan:null};
+  const supplements=draft.supplement_items ?? [];
+  return {status:'ready',plan:{...current,items:[...current.items,...supplements],weekly_supplement_ids:supplements.map(item=>item.source_id)}};
+}
+
 function ownFeedback(draft, userId) {
   return draft?.followup_feedback && Object.hasOwn(draft.followup_feedback,userId)
     ? draft.followup_feedback[userId] : {revision:0,rows:[]};
 }
+
+const hasDraftFeedback = row => !!row && (!!row.progress?.trim() || ['in_progress','completed'].includes(row.status));
 
 function feedbackPeople(draft, eligible, userId) {
   if (!draft) return [];
@@ -480,18 +492,7 @@ export function createWeeklyCollaboration(pool) {
       ? 'legacy_report':'ready';
     if (status==='ready' || status==='published') {
       monthPlans=await monthlySources(client,scope,draft,user,status);
-      if (status==='ready') {
-        const current=monthPlans.current;
-        if (draft.unplanned_items!=null || current.confirmed && !current.items.length && !draft.plan_id && !draft.shared_monthly_plan_id)
-          plan={id:null,shared:false,unplanned:true,items:draft.unplanned_items ?? [],project_type:current.project_type,month:current.month};
-        else if (current.unavailable && (!current.confirmed || draft.shared_monthly_plan_id)) status='month_access_changed';
-        else if ((draft.plan_id && current.confirmed_id!==draft.plan_id)
-          || (draft.shared_monthly_plan_id && current.id!==draft.shared_monthly_plan_id)) status='plan_changed';
-        else {
-          const supplements=draft.supplement_items ?? [];
-          plan={...current,items:[...current.items,...supplements],weekly_supplement_ids:supplements.map(item=>item.source_id)};
-        }
-      }
+      if (status==='ready') ({status,plan}=currentRoomPlan(draft,monthPlans.current));
     }
     const withdrawal = !settings && draft?.submitter_id === user.id && (status==='published' || status==='ready')
       ? (await client.query('SELECT * FROM app_private.weekly_withdrawal_info($1,$2,$3,$4::date)',
@@ -960,16 +961,17 @@ export function createWeeklyCollaboration(pool) {
     return result;
   }
 
-  async function officialFollowups(client,user,scope,draft,fields) {
+  async function officialFollowups(client,user,scope,draft,fields,preview=false) {
     const projectIds=await followupProjectIds(client,scope),result=[],missing=[];
     for (const person of await visibleFollowupPeople(client,scope,draft,user)) {
       const ownerId=person.user_id,previous=ownFeedback(draft,ownerId);
+      if (preview && !previous.rows.some(hasDraftFeedback)) continue;
       const entries=new Map(previous.rows.map(row=>[row.source_key,row]));
       const pending=await withFollowupOwner(client,user.id,ownerId,()=>pendingSources(client,person,scope,projectIds,previous));
       let incomplete=0;
       for (const source of pending.values()) {
         const saved=entries.get(source.source_key);
-        if (!saved?.progress.trim() || !['open','in_progress','completed'].includes(saved.status)
+        if (!(preview ? hasDraftFeedback(saved) : saved?.progress.trim()) || !['open','in_progress','completed'].includes(saved.status)
           || saved.source_version!==source.source_version) {
           incomplete++;
           continue;
@@ -981,7 +983,7 @@ export function createWeeklyCollaboration(pool) {
       }
       if (incomplete) missing.push(person.name+' '+incomplete+' 项');
     }
-    if (missing.length) {
+    if (!preview && missing.length) {
       const summary=missing.slice(0,6).join('、')+(missing.length>6?'等 '+missing.length+' 人':'');
       fail(400,'请在第四部分补齐待办状态和本期反馈（'+summary+'）。');
     }
@@ -1161,5 +1163,28 @@ export function createWeeklyCollaboration(pool) {
     return result;
   }
 
-  return {open,poll,mode,nextWeek,catalog,settings,items,monthItems,confirmMonth,withdrawMonth,change,pendingFollowups,followups,coordination,publish,withdraw};
+  // Internal reader. Its marker is issued by list_live_report_references under
+  // the viewer's identity; the caller restores that identity before any other read.
+  async function referenceBody(client,marker) {
+    const scope=scopeOf(marker), owner={id:marker.author_id};
+    if (await roomAccess(client,owner,scope)!=='member') return null;
+    const draft=await readWeek(client,scope);
+    if (!draft || draft.submitter_id!==owner.id || draft.report_scope_id!==scope.scopeId || draft.published_report_id
+      || !draft.plan_id && !draft.shared_monthly_plan_id && await existingReport(client,scope,owner.id)) return null;
+    const monthPlans=await monthlySources(client,scope,draft,owner,'ready');
+    const current=monthPlans.current;
+    // A shared month can originate in another room with a narrower roster.
+    // The viewer's month access does not govern this week's coordination or feedback.
+    const {plan}=currentRoomPlan(draft,{...current,unavailable:current.unavailable || marker.month_unavailable});
+    const {items,fields}=plan?reportFields(draft,plan,Boolean(scope.scopeId)):{items:[],fields:{}};
+    const hasFeedback=Object.values(draft.followup_feedback || {}).some(record=>record.rows?.some(hasDraftFeedback));
+    const followups=hasFeedback?await officialFollowups(client,owner,scope,draft,fields,true):[];
+    const coord_items=outgoingCoordination(draft).rows;
+    for (const [index,row] of coord_items.entries()) {
+      if (row.rich_text?.fields?.what) fields['coord_items.'+index+'.what']=row.rich_text.fields.what;
+    }
+    return {items,coord_items,followups,rich_text:{v:1,fields}};
+  }
+
+  return {open,poll,mode,nextWeek,catalog,settings,items,monthItems,confirmMonth,withdrawMonth,change,pendingFollowups,followups,coordination,publish,withdraw,referenceBody};
 }
