@@ -15,6 +15,11 @@
 .meeting-plan-table td[data-label="完成时间"]{font-variant-numeric:tabular-nums;white-space:nowrap}.meeting-plan-table td[data-label="模块"]{white-space:normal}
 .meeting-plan-table td[data-label="模块"][rowspan]{background:#e8eff8;border-right:1px solid #d7e2ef}
 @media(min-width:701px){
+  .meeting-followup-table th:nth-child(1){width:15%}
+  .meeting-followup-table th:nth-child(2){width:11%}
+  .meeting-followup-table th:nth-child(3){width:19%}
+  .meeting-followup-table th:nth-child(5){width:13%}
+  .meeting-followup-table th:nth-child(6){width:19%}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td){vertical-align:middle}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td[data-label="模块"],td[data-label="完成时间"]){text-align:center}
 }

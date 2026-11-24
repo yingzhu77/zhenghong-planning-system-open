@@ -411,7 +411,6 @@
         + '<p id="collaboration-withdraw-reason" role="status" hidden></p></div>'
         + '<button type="button" class="btn ghost" data-collaboration-result hidden>查看提交结果</button>'
         + '<button type="button" class="btn ghost" data-collaboration-withdraw aria-describedby="collaboration-withdraw-reason" hidden>撤回周报并修改</button>'
-        + '<button type="button" class="btn primary" data-collaboration-amend hidden>修改其余内容并重提</button>'
         + '<button type="button" class="btn primary" data-collaboration-save-feedback hidden>保存本期反馈</button>'
         + '<button type="button" class="btn primary" data-collaboration-publish hidden>保存并提交专业周报</button>'
         + '<section class="collaboration-amend-form" aria-label="修改已提交周报" data-collaboration-amend-form hidden></section></footer></section>';
@@ -477,9 +476,7 @@
       this.saveFeedbackButton = find('[data-collaboration-save-feedback]');
       this.resultButton = find('[data-collaboration-result]');
       this.withdrawReportButton = find('[data-collaboration-withdraw]');
-      this.amendButton = find('[data-collaboration-amend]');
       this.amendPanel = find('[data-collaboration-amend-form]');
-      this.amendButton.addEventListener('click', () => this.startAmendment());
       this.withdrawReason = find('#collaboration-withdraw-reason');
       this.retryButton = find('[data-collaboration-retry]');
       this.copyButton = find('[data-collaboration-copy]');
@@ -494,7 +491,10 @@
         finally { this.savingFeedback = false; this.paint(); }
       });
       this.resultButton.addEventListener('click', () => this.showResult());
-      this.withdrawReportButton.addEventListener('click', () => this.withdrawReport());
+      this.withdrawReportButton.addEventListener('click', () => {
+        if (this.state?.can_withdraw) return this.withdrawReport();
+        this.startAmendment();
+      });
       this.paint();
     }
 
@@ -1138,7 +1138,7 @@
     }
 
     startAmendment() {
-      if (this.amendment || this.amendButton.disabled || !this.state?.can_amend || !this.state.amendment || !this.state.report) return;
+      if (this.closed || this.amendment || this.withdrawReportButton.disabled || !this.state?.can_amend || !this.state.amendment || !this.state.report) return;
       this.amendment = new AmendmentForm(this,this.amendPanel);
       this.paint();
     }
@@ -1148,7 +1148,7 @@
       this.amendment?.destroy();
       this.amendment = null;
       this.amendAttempt = null;
-      if (focus && !this.closed) { this.paint(); this.amendButton.focus(); }
+      if (focus && !this.closed) { this.paint(); this.withdrawReportButton.focus(); }
     }
 
     async saveAmendment() {
@@ -1354,16 +1354,16 @@
         const label = count ? '随专业周报提交 ' + count + ' 件已选附件。' : '可在本页上传并选入周报附件。';
         if (this.attachments.textContent !== label) this.attachments.textContent = label;
       }
-      this.amendButton.hidden = !next?.can_amend || Boolean(this.amendment);
-      this.amendButton.disabled = !this.online || Boolean(this.withdrawingReport || this.openingResult);
       this.resultButton.hidden = !next?.report || Boolean(this.amendment);
       this.resultButton.disabled = Boolean(this.withdrawingReport);
       this.withdrawReportButton.hidden = !next?.report || Boolean(this.amendment);
-      this.withdrawReportButton.disabled = !next?.can_withdraw || !this.online || Boolean(this.withdrawingReport || this.publishing || this.openingResult || this.confirmingMonth
+      const canModify = next?.can_withdraw || next?.can_amend;
+      this.withdrawReportButton.disabled = !canModify || !this.online || Boolean(this.withdrawingReport || this.publishing || this.openingResult || this.confirmingMonth
         || this.savingItem || this.sending || this.isComposing());
       let reason = '';
-      if (next?.report && !next.can_withdraw) reason = next.withdraw_unavailable_reason || '当前无法撤回，请刷新数据核对。';
-      else if (next?.report && !this.online) reason = '连接中断，重新连接后可撤回。';
+      if (next?.report && !canModify) reason = next.withdraw_unavailable_reason || '当前无法撤回，请刷新数据核对。';
+      else if (next?.report && !this.online) reason = '连接中断，重新连接后可操作。';
+      else if (next?.can_amend) reason = '这份周报已有自动销项。点「撤回周报并修改」可改未锁定内容，已销项记录和正式周报会保留。';
       this.withdrawReason.hidden = !reason;
       if (this.withdrawReason.textContent !== reason) this.withdrawReason.textContent = reason;
       const owner = this.root.querySelector('[data-collaboration-owner]');

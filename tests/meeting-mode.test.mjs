@@ -110,15 +110,21 @@ test('projection selectors reject invalid payloads and display escapes source te
   model.target=api.target({...valid,type:'com',section:'followups'});
   model.reports[0].biz.weekly_collaboration={week:'2026-11-02',revision:1};
   model.reports[0].biz.followups=[
-    {project_id:'res-a',owner_name:'真实承办人<iframe>',source_type:'coord',what:'需要核对<script>',progress:'已反馈',status:'in_progress'},
+    {project_id:'res-a',owner_name:'真实承办人<iframe>',source_type:'coord',source_key:'coord:res-a:17:handover:source-a',source_author:'移交提出人<img>',source_period:'2026-10-19',what:'需要核对<script>',progress:'已反馈',status:'in_progress'},
+    {project_id:'res-a',owner_name:'示例承办人',source_type:'meeting',title:'专项会<验收>',source_author:'会议提出人',source_period:'2026-10-26',what:'会议待办'},
+    {project_id:'res-a',owner_name:'示例承办人',source_type:'coord',source_key:'coord:res-a:2d023ae3-95ec-4bab-8d28-df43eb07263c',what:'旧协调待办'},
     {project_id:'res-b',owner_name:'不在投影范围的承办人',what:'不在投影范围的事项'}
   ];
   const followups=api.html(model);
   assert.match(followups,/四、待处理事项清单/);
   assert.match(followups,/真实承办人&lt;iframe&gt;/);
+  assert.match(followups,/<th scope="col">提出人／来源<\/th>/);
+  assert.match(followups,/<td data-label="提出人／来源">移交提出人&lt;img&gt;<small>周报移交 · 2026-10-19<\/small><\/td>/);
+  assert.match(followups,/<td data-label="提出人／来源">会议提出人<small>专项会&lt;验收&gt; · 2026-10-26<\/small><\/td>/);
+  assert.match(followups,/<td data-label="提出人／来源">未记录提出人<small>独立协调<\/small><\/td>/);
   assert.match(followups,/需要核对&lt;script&gt;/);
   assert.match(followups,/已反馈/);
-  assert.doesNotMatch(followups,/<script|<iframe|人员&lt;iframe&gt;|不在投影范围/);
+  assert.doesNotMatch(followups,/<script|<iframe|<img|人员&lt;iframe&gt;|不在投影范围/);
 });
 
 test('weekly projection centers plan headers and merged modules and balances real progress across display sizes',async t=>{
@@ -203,7 +209,8 @@ async function fixture(t){
   for(const pid of ['meeting-a','meeting-b'])await executeDatabase(runtime.pool,{id:owner},{table:'reports',operation:'upsert',onConflict:'project_id,period,line',values:{project_id:pid,period:runtime.scope.period,line:'综合',
     biz:{form_version:2,nodes:[],items:[{source_id:'meeting-item',mod:'工程',name:pid==='meeting-a'?'甲项目已提交事项':'乙项目已提交事项',due:runtime.scope.week,prog:'原进展需要保留'}],handover:[],
       followups:[{project_id:pid,source_key:'coord:'+pid+':2d023ae3-95ec-4bab-8d28-df43eb07263c',source_type:'coord',
-        what:pid==='meeting-a'?'甲项目原协调事项':'乙项目原协调事项',owner_name:'示例协同组员',progress:'协调进展已提交',status:'in_progress'}]},
+        what:pid==='meeting-a'?'甲项目原协调事项':'乙项目原协调事项',source_author:pid==='meeting-a'?'甲项目原提出人':'乙项目原提出人',
+        source_period:'2026-10-26',owner_name:'示例协同组员',progress:'协调进展已提交',status:'in_progress'}]},
     rich_text:{v:1,fields:{'biz.items.0.prog':{ops:[{insert:'原进展需要保留',attributes:{bold:true,color:'#d81e06'}}]},
       'biz.followups.0.progress':{ops:[{insert:'协调进展已提交',attributes:{bold:true}}]}}}}});
   for(const [pid,name] of [['meeting-a','甲项目已确认事项'],['meeting-b','乙项目已确认事项']]){
@@ -240,8 +247,17 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   await expect(followups).toContainText('甲项目原协调事项');
   await expect(followups).toContainText('示例工程负责人');
   await expect(followups).not.toContainText('示例协同组员');
+  await expect(followups.getByRole('columnheader',{name:'提出人／来源'})).toBeVisible();
+  await expect(followups.locator('td[data-label="提出人／来源"]')).toHaveText('甲项目原提出人独立协调 · 2026-10-26');
   await expect(followups.locator('strong')).toHaveText('协调进展已提交');
   await expect(followups).not.toContainText('乙项目原协调事项');
+  await display.setViewportSize({width:390,height:844});
+  await expect(followups.locator('td[data-label="提出人／来源"]')).toBeVisible();
+  assert.equal(await followups.evaluate(section=>section.scrollWidth<=section.clientWidth+1),true);
+  mkdirSync(artifacts,{recursive:true});
+  await followups.screenshot({path:path.join(artifacts,'followup-origin-390.png')});
+  await display.setViewportSize({width:1440,height:900});
+  await followups.screenshot({path:path.join(artifacts,'followup-origin-1440.png')});
   await expect(page.locator('.meeting-control')).toContainText('跟随中');
   await expect(display.locator('input,textarea,select:not(#meeting-profession),[contenteditable]')).toHaveCount(0);
   await expect(display.getByRole('combobox',{name:'投影专业'})).toBeEnabled();
@@ -262,6 +278,7 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   assert.equal(await display.locator('#meeting-screen').innerHTML(),untouched);
   await page.locator('[data-meeting-toggle]').click();await expect(display.locator('#meeting-screen')).toContainText('乙项目已确认事项');
   await expect(followups).toContainText('乙项目原协调事项');
+  await expect(followups.locator('td[data-label="提出人／来源"]')).toContainText('乙项目原提出人');
   await expect(followups).not.toContainText('甲项目原协调事项');
   await page.locator('[data-meeting-toggle]').click();await page.locator('#overviewFilter').selectOption('示例住宅甲');
   await expect(draft.locator('.ql-editor')).toContainText('尚未保存的领导要求');

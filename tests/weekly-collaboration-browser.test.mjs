@@ -564,7 +564,7 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   await lead.getByRole('button',{name:'返回本期填报',exact:true}).click();
   const protectedReport=lead.getByRole('button',{name:'撤回周报并修改',exact:true});
   await expect(protectedReport).toBeVisible();
-  await expect(protectedReport).toBeDisabled();
+  await expect(protectedReport).toBeEnabled();
   await expect(protectedReport).toHaveAccessibleDescription(/自动销项|系统识别/);
   await expect(lead.locator('#toast')).toBeHidden();
   await leadFooter.screenshot({path:artifacts+'/withdraw-protected-desktop.png'});
@@ -574,13 +574,12 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   const actionBox=await protectedReport.boundingBox();
   assert.ok(reasonBox.y+reasonBox.height<=actionBox.y && actionBox.width>115,'撤回操作横排在说明下方');
   await leadFooter.screenshot({path:artifacts+'/withdraw-protected-mobile.png'});
-  const amendButton=lead.getByRole('button',{name:'修改其余内容并重提',exact:true});
-  await expect(amendButton).toBeEnabled();
-  await expect(editor.getByRole('button',{name:'修改其余内容并重提',exact:true})).toBeHidden();
+  await expect(lead.getByRole('button',{name:'修改其余内容并重提',exact:true})).toHaveCount(0);
+  await expect(editor.getByRole('button',{name:'撤回周报并修改',exact:true})).toBeDisabled();
   const amendment=lead.getByRole('region',{name:'修改已提交周报',exact:true});
   const selectRow=amendment.getByLabel('选择事项');
   const originalField=amendment.getByRole('textbox',{name:'当周进展',exact:true});
-  await amendButton.click();
+  await protectedReport.click();
   await expect(amendment.locator('[data-amend-summary]')).toHaveText('3 项受保护（只读） · 1 项可修改');
   await selectRow.selectOption('items:1');
   await expect(amendment.locator('[data-amend-fields]')).toContainText('完成。');
@@ -588,7 +587,7 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   await selectRow.selectOption('items:0');
   await originalField.fill('取消的修改');
   await amendment.getByRole('button',{name:'取消修改'}).click();
-  await amendButton.click();
+  await protectedReport.click();
   await expect(originalField).toHaveText(report.biz.items[0].prog);
   const revised='图纸已补齐，等待复核意见';
   await originalField.fill(revised);
