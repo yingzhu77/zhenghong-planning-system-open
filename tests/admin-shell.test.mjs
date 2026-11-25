@@ -78,7 +78,8 @@ test('operations navigation follows the five confirmed groups and keeps employee
  assert.deepEqual(groups.map(group=>group.label),['计划总览','统计分析','事项管理','项目资料','系统设置']);
  assert.deepEqual(items.filter(item=>item.group==='analysis').map(item=>item.k),['projectPlanStats','completionStats']);
  assert.deepEqual(items.filter(item=>item.group==='collaboration').map(item=>item.k),['coord','completion','meetings']);
- assert.deepEqual(items.filter(item=>item.group==='projects').map(item=>item.k),['master','library']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.k),['master','projectArchive','library']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&item.hidden).map(item=>item.k),['projectArchiveSearch','projectArchiveReview']);
  assert.deepEqual(items.filter(item=>item.group==='settings').map(item=>item.k),['lineAdm','members','reportingProfessions','weeklyCollaborationSettings']);
  assert.ok(!items.some(item=>['board','boardCom','presPzo','dual','nodes','nodesCom'].includes(item.k)));
 });
@@ -106,7 +107,7 @@ test('president and project chief gain read-only analysis while existing mainten
 test('reporter navigation groups project plans under project materials and keeps reporting history reachable',()=>{
  const {api}=harness('pm'),items=plain(api.planningNavItems());
  assert.deepEqual(plain(api.planningGroups(items)).map(group=>group.label),['本期填报','项目资料']);
- assert.deepEqual(items.map(item=>item.k),['form','professionalOverview','history','master','mline','library']);
- assert.deepEqual(items.filter(item=>item.group==='projects').map(item=>item.label),['项目档案','项目计划','资料共享']);
+ assert.deepEqual(items.map(item=>item.k),['form','professionalOverview','history','master','mline','projectArchive','projectArchiveSearch','library']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目概况','项目计划','项目档案','资料共享']);
  assert.ok(!items.some(item=>['projectPlanStats','nodes','nodesCom','completionStats','members','lineAdm'].includes(item.k)));
 });
