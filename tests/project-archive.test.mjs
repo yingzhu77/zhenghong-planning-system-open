@@ -16,10 +16,11 @@ const secret = 'ORIGINAL PRIVATE MARKER 889900';
 const approved = 'APPROVED EDITION';
 const fixturePassword = 'archive-fixture-password';
 
-async function makePdf(text) {
+async function makePdf(text, { reverseCrop = false } = {}) {
   const document = await PDFDocument.create();
   document.setSubject(text);
   const page = document.addPage([400, 300]);
+  if (reverseCrop) page.setCropBox(0, 300, 400, -300);
   page.drawText(text, { x: 30, y: 220, font: await document.embedFont(StandardFonts.Helvetica) });
   return Buffer.from(await document.save());
 }
@@ -60,7 +61,7 @@ async function fixture(t) {
     accounts.push({ id, email, password: fixturePassword });
   }
   const bytes = await makePdf(approved);
-  const original = await makePdf(secret);
+  const original = await makePdf(secret, { reverseCrop: true });
   const ids = {};
   ids.res = await addItem(admin, { project: 'demo-res', title: '已核准查阅施工证', status: 'available', variant: 'redacted', file: bytes,
     aliases: ['测试住宅别名'], number: 'ANON-001', summary: '安全摘要', version: '批准查阅版',
@@ -108,7 +109,11 @@ test('project page, direct search and direct links share current project and pla
   assert.deepEqual(await projectIDs(legacy), ['demo-com', 'demo-res']);
   assert.deepEqual(await projectIDs(full), []);
   assert.deepEqual(await projectIDs(finance), []);
-  assert.deepEqual(await projectIDs(ops), []);
+  assert.deepEqual(await projectIDs(ops), ['demo-com', 'demo-res']);
+  assert.deepEqual((await search(ops, '施工证')).items.map(row => row.project_id).sort(), ['demo-com', 'demo-res']);
+  for (const query of ['?inline=1', '']) {
+    assert.equal((await request(`${api}/${ids.res}${query}`, ops)).status, 200);
+  }
   assert.deepEqual(statuses(await list(resident, 'demo-res')), { [ids.res]: 'available', [ids.pending]: 'pending_redaction' });
   assert.deepEqual(statuses(await list(commercial, 'demo-com')), { [ids.com]: 'missing_original' });
   assert.deepEqual(statuses(await list(resident, 'demo-res', { phase: '一期', parcel: '东地块', category: '施工许可' })), { [ids.res]: 'available' });
@@ -149,6 +154,10 @@ test('project page, direct search and direct links share current project and pla
   await f.admin.query("UPDATE public.profiles SET project_id=NULL WHERE user_id='demo-pm-res'");
   assert.deepEqual(await projectIDs(resident), []);
   assert.equal((await request(`${api}/${ids.res}`, resident)).status, 404);
+  await f.admin.query("UPDATE public.profiles SET role='viewer' WHERE user_id='demo-ops'");
+  assert.deepEqual(await projectIDs(ops), []);
+  assert.equal((await request(`${api}/${ids.res}?inline=1`, ops)).status, 404);
+  assert.equal((await request(`${api}/${ids.res}`, ops)).status, 404);
 });
 
 test('preview and download only deliver the registered redacted document and audit the access', { timeout: 45000 }, async t => {
@@ -167,7 +176,7 @@ test('preview and download only deliver the registered redacted document and aud
     assert.match(response.headers.get('content-disposition'), new RegExp(`^${disposition}`));
     assert.doesNotMatch(response.headers.get('content-disposition'), /889900|controlled-original/);
     const body = Buffer.from(await response.arrayBuffer());
-    assert.notDeepEqual(body, bytes);
+    assert.deepEqual(body, bytes);
     assert.notDeepEqual(body, original);
     assert.equal((await PDFDocument.load(body)).getSubject(), approved);
     const loading = getDocument({ data: new Uint8Array(body), verbosity: 0, useSystemFonts: false, disableFontFace: true });
@@ -186,4 +195,29 @@ test('preview and download only deliver the registered redacted document and aud
   assert.ok(audit.includes('preview') && audit.includes('download'));
   await writeFile(publishedFile, original);
   assert.notEqual((await request(`${api}/${ids.res}`, resident)).status, 200);
+});
+
+test('approved originals use a separate storage key and retain the project access checks', { timeout: 45000 }, async t => {
+  const { ids, admin, request, login, data, original, publishedFile } = await fixture(t);
+  const [resident, commercial, ops] = await Promise.all([
+    login('demo-pm-res'), login('demo-pm-com'), login('demo-ops')
+  ]);
+  const newKey = `project-archive/${ids.res}-original.pdf`;
+  await writeFile(path.join(path.dirname(publishedFile), path.basename(newKey)), original);
+  const originalHash = createHash('sha256').update(original).digest('hex');
+  await assert.rejects(admin.query('UPDATE app_private.project_archive_items SET storage_key=$2 WHERE id=$1', [ids.res, newKey]));
+  await admin.query(`UPDATE app_private.project_archive_items
+    SET requires_redaction=false,file_variant='ordinary',storage_key=$2,file_sha256=$3 WHERE id=$1`,
+    [ids.res, newKey, originalHash]);
+  const found = (await data(`${api}/search`, resident, { q: '施工证' })).items[0];
+  assert.equal(found.redacted, false);
+  assert.equal(found.file_available, true);
+  for (const query of ['?inline=1', '']) {
+    assert.equal((await request(`${api}/${ids.res}${query}`, commercial)).status, 404);
+    const response = await request(`${api}/${ids.res}${query}`, ops);
+    assert.equal(response.status, 200);
+    const file = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(file, original);
+    assert.equal((await PDFDocument.load(file)).getSubject(), secret);
+  }
 });

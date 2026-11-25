@@ -343,6 +343,7 @@
 !/db/051-live-report-references.sql
 !/db/052-weekly-report-amendment.sql
 !/db/053-project-archive.sql
+!/db/054-project-archive-access.sql
 !/server/project-archive.mjs
 !/server/weekly-report-amendment.mjs
 !/tests/weekly-report-amendment.test.mjs

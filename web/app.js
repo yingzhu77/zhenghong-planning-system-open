@@ -4992,6 +4992,7 @@
     var actionId="this.closest('[data-directory-member]').dataset.directoryMember";
     return directory.map(function (row) {
       var m=row.member, name=m.name || '未填写姓名';
+      var archiveGrant=archiveGrants.has(m.user_id), archiveAdmin=m.role==='ops'&&m.status==='approved';
       var mine = S.pms.filter(function (x) { return x.user_id === m.user_id; }).map(function (x) { return x.project_id; });
       if (m.role!=='viewer' && m.project_id && mine.indexOf(m.project_id) < 0) mine.push(m.project_id);
       var chips = mine.map(function (pid) {
@@ -5030,9 +5031,9 @@
         + '<td data-label="专业条线">' + discCell + '</td>'
         + '<td data-label="填报模块 / 项目专业">' + lineCell + '</td>'
         + '<td data-label="管理查看权限">' + (m.role==='pm'?'<label><input type="checkbox" '+(m.management_viewer?'checked ':'')+'onchange="App.memberSet('+actionId+',\'management_viewer\',this.checked)">全项目只读</label>':m.role==='viewer'?'<select aria-label="查看人项目范围" onchange="App.memberSet('+actionId+',\'viewer_scope\',this.value)"><option value="all"'+(m.viewer_scope!=='projects'?' selected':'')+'>全部项目只读</option><option value="projects"'+(m.viewer_scope==='projects'?' selected':'')+'>已分配项目只读</option></select><select aria-label="查看人内容范围" onchange="App.memberSet('+actionId+',\'viewer_access\',this.value)"><option value="full"'+(m.viewer_access!=='materials'?' selected':'')+'>计划及项目资料</option><option value="materials"'+(m.viewer_access==='materials'?' selected':'')+'>仅项目资料</option></select>':'<span class="muted">—</span>') + '</td>'
-        + '<td data-label="项目档案权限">'+(archiveGrantsReady
-          ? '<label><input type="checkbox" aria-label="'+esc(name)+'的全项目档案授权" '+(archiveGrants.has(m.user_id)?'checked ':'')
-            + (m.status!=='approved'&&!archiveGrants.has(m.user_id)?'disabled ':'')+'onchange="App.setProjectArchiveGrant('+actionId+',this)">全项目查阅</label>'
+        + '<td data-label="项目档案权限">'+(archiveAdmin?'<div>管理员默认全项目查阅</div>':'')+(archiveGrantsReady
+          ? ((!archiveAdmin || archiveGrant) ? '<label><input type="checkbox" aria-label="'+esc(name)+'的全项目档案授权" '+(archiveGrant?'checked ':'')
+            + (m.status!=='approved'&&!archiveGrant?'disabled ':'')+'onchange="App.setProjectArchiveGrant('+actionId+',this)">'+(archiveAdmin?'独立全项目授权':'全项目查阅')+'</label>' : '')
             + (m.role==='viewer'&&m.viewer_access==='materials'&&m.viewer_scope==='all'?'<div class="muted">已有仅资料的全项目权限</div>':'')
           : '<span class="muted">授权状态未加载</span>')+'</td>'
         + '<td data-label="审核状态"><select aria-label="'+esc(name)+'的审核状态" onchange="App.memberSet('+actionId+',\'status\',this.value)">'

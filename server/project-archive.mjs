@@ -4,7 +4,7 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { withIdentity } from './database.mjs';
 import { HttpError } from './errors.mjs';
-import { libraryFileType, watermarkLibraryFile } from './library-watermark.mjs';
+import { libraryFileType } from './library-watermark.mjs';
 
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const PROJECT_LIMIT = 1000;
@@ -152,10 +152,12 @@ const notFound = () => new HttpError(404, '档案不存在或无权查看', 'arc
 async function readApprovedFile(uploadDir, row) {
   const ext = path.extname(row.storage_key || '');
   const failure = () => new HttpError(409, '已发布文件暂不可用，请联系管理员核对档案', 'archive_file_unavailable');
-  if (!['.pdf', '.png', '.jpg'].includes(ext) || row.storage_key !== `project-archive/${row.id}${ext}`) throw failure();
+  const usualKey = `project-archive/${row.id}${ext}`;
+  const originalKey = row.file_variant === 'ordinary' && row.storage_key === `project-archive/${row.id}-original${ext}`;
+  if (!['.pdf', '.png', '.jpg'].includes(ext) || (row.storage_key !== usualKey && !originalKey)) throw failure();
   let file;
   try {
-    file = await open(path.join(uploadDir, 'project-archive', row.id + ext), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+    file = await open(path.join(uploadDir, row.storage_key), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
     const stat = await file.stat();
     if (!stat.isFile() || stat.size < 1 || stat.size > MAX_ARCHIVE_BYTES) throw failure();
     const buffer = await file.readFile();
@@ -177,26 +179,22 @@ export async function loadProjectArchiveFile(pool, user, uploadDir, inputId, inp
   if (input.inline !== undefined && input.inline !== '1') throw new HttpError(400, '档案预览请求格式不正确', 'invalid_archive_request');
   const id = archiveId(inputId), inline = input.inline === '1';
   const row = await withIdentity(pool, user.id, async client => (await client.query(`SELECT
-    i.id,i.project_id,p.name AS project_name,i.title,i.status,i.file_variant,i.storage_key,i.file_sha256,
-    (SELECT name FROM public.profiles WHERE user_id=$2) AS actor_name
+    i.id,i.project_id,i.title,i.status,i.file_variant,i.storage_key,i.file_sha256
     FROM app_private.project_archive_items i JOIN app_private.project_archive_projects() p ON p.id=i.project_id
-    WHERE i.id=$1`, [id, user.id])).rows[0]);
+    WHERE i.id=$1`, [id])).rows[0]);
   if (!row) throw notFound();
   if (row.status !== 'available') throw new HttpError(409, unavailable[row.status], row.status);
-  if (archiveFileJobs >= 2) throw new HttpError(429, '正在生成其他档案水印，请稍后再试', 'archive_busy');
+  if (archiveFileJobs >= 2) throw new HttpError(429, '正在读取其他档案，请稍后再试', 'archive_busy');
   archiveFileJobs++;
   try {
     const approved = await readApprovedFile(uploadDir, row);
-    const stamp = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
-    const label = `${row.project_name} · ${row.actor_name} · ${stamp}`;
-    const buffer = await watermarkLibraryFile(approved.buffer, approved.type, label);
     const delivered = await withIdentity(pool, user.id, async client => (await client.query(
       'SELECT app_private.record_project_archive_access($1,$2,$3,$4,$5,$6) AS allowed',
       [id, row.project_id, row.file_sha256, row.file_variant, row.title, inline ? 'preview' : 'download'])).rows[0].allowed);
     if (!delivered) throw notFound();
     const safeTitle = Array.from(row.title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/gu, '_')).slice(0, 120).join('');
-    const name = `${safeTitle}${row.file_variant === 'redacted' ? '_脱敏版' : ''}_水印${approved.ext}`;
-    return { buffer, type: approved.type, name, inline };
+    const name = `${safeTitle}${row.file_variant === 'redacted' ? '_脱敏版' : ''}${approved.ext}`;
+    return { buffer: approved.buffer, type: approved.type, name, inline };
   } finally {
     archiveFileJobs--;
   }
