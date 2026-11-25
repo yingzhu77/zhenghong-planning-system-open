@@ -1,0 +1,25 @@
+.project-archive .archive-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+.project-archive .archive-header h2{margin:0}
+.project-archive .archive-header-actions,.project-archive .archive-entry-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.project-archive .archive-controls{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px;padding:12px 0 16px}
+.project-archive .archive-field{display:flex;flex:0 1 220px;min-width:0;flex-direction:column;gap:5px;font-size:13px;color:#435b77}
+.project-archive .archive-controls .archive-query{flex:1 1 280px}
+.project-archive .archive-controls select,.project-archive .archive-controls input{width:100%;min-height:40px;padding:8px 10px;border:1px solid #bfcede;border-radius:6px;background:#fff;color:#193654;font:inherit}
+.project-archive .archive-results{border-top:1px solid #dce6f1}
+.project-archive .archive-entry{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 0;border-bottom:1px solid #dce6f1}
+.project-archive .archive-entry:focus{outline:2px solid #2862a4;outline-offset:4px;border-radius:4px}
+.project-archive .archive-entry-main{min-width:0;overflow-wrap:anywhere}
+.project-archive .archive-entry h3{margin:0 0 6px;font-size:16px;line-height:1.5}
+.project-archive .archive-entry h3 a{color:#18538b;text-underline-offset:3px}
+.project-archive .archive-entry-meta{display:flex;flex-wrap:wrap;gap:5px 14px;color:#465e7a;font-size:13px}
+.project-archive .archive-coverage{display:flex;flex-wrap:wrap;gap:5px 8px;list-style:none;margin:8px 0 0;padding:0;color:#3a5877;font-size:13px}
+.project-archive .archive-coverage li{padding:3px 8px;border-radius:4px;background:#edf3fa}
+.project-archive .archive-entry p{margin:8px 0 0;color:#3d526b;line-height:1.6}
+.project-archive .archive-entry-actions{flex:none}
+.project-archive .archive-entry-actions a{text-decoration:none}
+.project-archive .archive-feedback{margin:14px 0;color:#435b77}
+@media(max-width:650px){
+  .project-archive .archive-field{flex:1 1 155px}
+  .project-archive .archive-controls .archive-query{flex-basis:100%}
+  .project-archive .archive-entry{flex-direction:column;gap:10px}
+}

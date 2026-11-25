@@ -385,7 +385,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(requests.includes('/api/project-plan-statistics') && has(main(html), '基准节点总量') && has(main(html), '全部展示组') && !has(main(html), '商业确认月计划'), '项目计划统计应调用独立接口并保留商住基准统计与筛选');
     ok(has(html, 'planning-project-jump') && has(html, '查看项目详情'), '统计分析应保留原详情跳转');
     await App.section('projects'); html = root.innerHTML;
-    ok(navLabels(html, ['项目档案', '资料共享'], '子导航') && has(main(html), 'admin-archive'), '项目资料应提供项目档案和已有资料共享入口');
+    ok(navLabels(html, ['项目概况', '项目档案', '资料共享'], '子导航') && has(main(html), 'admin-archive'), '项目资料应提供项目概况、项目档案和已有资料共享入口');
     noCameraUi(html, '运营项目资料');
     await App.section('settings'); html = root.innerHTML;
     ok(navLabels(html, ['节点归属设置', '成员与权限', '汇报专业设置', '周报协同设置'], '子导航') && has(main(html), 'App.lineSaveAll'), '系统设置应包含原有设置、汇报专业及周报协同入口');

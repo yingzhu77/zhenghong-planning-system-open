@@ -6,6 +6,7 @@ import { createAuth, createOriginCheck } from './auth.mjs';
 import { executeDatabase, replaceLeaderNotes, withIdentity } from './database.mjs';
 import { listReporterTasks, saveReporterTask, listProjectPeople, assignLeaderRequirement } from './reporter-tasks.mjs';
 import { listProjectLibrary, setLibraryPassword, unlockProjectLibrary, uploadProjectDocument, withdrawProjectDocument, loadProjectDocument, MAX_LIBRARY_BYTES } from './project-library.mjs';
+import { listArchiveProjects, listProjectArchive, reviewProjectArchive, listArchiveGrants, saveArchiveGrant, loadProjectArchiveFile } from './project-archive.mjs';
 import { listCoordinationTasks } from './coordination-tasks.mjs';
 import { listMonthlyPlans, confirmMonthlyPlan, withdrawMonthlyPlan } from './monthly-plans.mjs';
 import {listAdminPlanBatches,withdrawAdminPlanBatch} from './admin-plan-batches.mjs';
@@ -66,7 +67,7 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
     // The existing UI uses inline handlers; scripts/resources stay same-origin.
     res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; frame-src https: http:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
-    if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
+    if (/^\/api\//i.test(req.path)) res.set('Cache-Control', 'no-store');
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       if (req.headers['sec-fetch-site'] === 'cross-site' || (req.headers.origin && !originAllowed(req))) return next(new HttpError(403, '请从系统页面发起操作', 'origin_mismatch'));
       // Browser sessions cannot be used by cross-origin form posts or requests
@@ -394,6 +395,29 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     res.set('Content-Disposition',(file.inline?'inline':'attachment')+'; filename="document"; filename*=UTF-8\'\''+encodeURIComponent(file.name));
     res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
     if(file.inline)res.set({'X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"default-src 'none'; sandbox; frame-ancestors 'self'"});
+    res.type(file.type).send(file.buffer);
+  }));
+  app.get('/api/project-archive/projects', auth.requireUser, asyncRoute(async (req, res) => {
+    res.json({ data: await listArchiveProjects(pool, req.user), error: null });
+  }));
+  for (const route of ['list', 'search']) {
+    app.post('/api/project-archive/' + route, auth.requireUser, express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
+      res.json({ data: await listProjectArchive(pool, req.user, req.body ?? {}, { search: route === 'search' }), error: null });
+    }));
+  }
+  app.get('/api/project-archive/review', auth.requireUser, asyncRoute(async (req, res) => {
+    res.json({ data: await reviewProjectArchive(pool, req.user), error: null });
+  }));
+  app.get('/api/project-archive/grants', auth.requireUser, asyncRoute(async (req, res) => {
+    res.json({ data: await listArchiveGrants(pool, req.user, req.query), error: null });
+  }));
+  app.post('/api/project-archive/grants', auth.requireUser, express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
+    res.json({ data: await saveArchiveGrant(pool, req.user, req.body), error: null });
+  }));
+  app.get('/api/project-archive/:id', auth.requireUser, asyncRoute(async (req, res) => {
+    const file = await loadProjectArchiveFile(pool, req.user, uploadDir, req.params.id, req.query);
+    res.set('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="document"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    if (file.inline) res.set({ 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'self'" });
     res.type(file.type).send(file.buffer);
   }));
   app.post('/api/files/upload', auth.requireUser, attachmentRoute(express.raw({ type: 'multipart/form-data', limit: MAX_FILE_BYTES + 16384 }), async (req, res) => {

@@ -342,6 +342,8 @@
 !/db/050-weekly-actual-completion-date.sql
 !/db/051-live-report-references.sql
 !/db/052-weekly-report-amendment.sql
+!/db/053-project-archive.sql
+!/server/project-archive.mjs
 !/server/weekly-report-amendment.mjs
 !/tests/weekly-report-amendment.test.mjs
 !/tests/weekly-report-amendment-guards.test.mjs
@@ -355,3 +357,6 @@
 
 !/scripts/enable-weekly-collaboration.mjs
 !/tests/automatic-weekly-collaboration.test.mjs
+!/web/project-archive.js
+!/web/project-archive.css
+!/tests/project-archive.test.mjs

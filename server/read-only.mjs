@@ -6,7 +6,7 @@ const reads = new Set([
   '/reporter-tasks/list', '/project-people/list', '/coordination-tasks/list',
   '/monthly-plans/list', '/completions/list', '/completions/statistics',
   '/completions/preview', '/project-plan-statistics', '/report-attachments/list',
-  '/project-library/list', '/project-library/unlock'
+  '/project-library/list', '/project-library/unlock', '/project-archive/list', '/project-archive/search'
 ]);
 export function readOnlyGate(config) {
   if (!config.readOnly) return (req, res, next) => next();

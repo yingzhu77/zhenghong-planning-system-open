@@ -135,6 +135,11 @@
     if(!libraryPromise)libraryPromise=Promise.all([style(assets['project-library.css']),script(assets['project-library.js'])]).catch(function(error){libraryPromise=null;throw error;});
     return libraryPromise;
   };
+  var archivePromise;
+  global.PlanningBoot.ensureProjectArchive=function(){
+    if(!archivePromise)archivePromise=Promise.all([style(assets['project-archive.css']),script(assets['project-archive.js'])]).catch(function(error){archivePromise=null;throw error;});
+    return archivePromise;
+  };
   var collaborationPromise, collaborationEditorPromise;
   global.PlanningBoot.ensureWeeklyCollaboration=function(edit){
     if(!collaborationPromise)collaborationPromise=Promise.all([style(assets['weekly-collaboration.css']),script(assets['weekly-collaboration.js']),script(assets['weekly-amendment-additions.js'])])
