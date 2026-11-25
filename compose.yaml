@@ -67,6 +67,7 @@ services:
       - ./db/052-weekly-report-amendment.sql:/docker-entrypoint-initdb.d/052-weekly-report-amendment.sql:ro
       - ./db/053-project-archive.sql:/docker-entrypoint-initdb.d/053-project-archive.sql:ro
       - ./db/054-project-archive-access.sql:/docker-entrypoint-initdb.d/054-project-archive-access.sql:ro
+      - ./db/055-project-archive-duplicates.sql:/docker-entrypoint-initdb.d/055-project-archive-duplicates.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

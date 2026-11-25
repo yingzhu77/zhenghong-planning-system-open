@@ -14,7 +14,9 @@ const unavailable = {
   missing_original: '原件未入档', pending_redaction: '待脱敏', ownership_pending: '归属待核'
 };
 const itemColumns = `i.id,i.project_id,p.name AS project_name,i.title,i.category,i.coverage,
-  i.credential_number,i.summary,i.version,i.status,i.file_variant`;
+  i.credential_number,i.summary,i.version,i.status,i.file_variant,i.storage_key LIKE '%.ofd' AS download_only`;
+const duplicateMatch = `SELECT 1 FROM app_private.project_archive_items duplicate
+  WHERE duplicate.duplicate_of=i.id AND duplicate.project_id=i.project_id`;
 const order = new Intl.Collator('zh-CN', { numeric: true });
 let archiveFileJobs = 0;
 
@@ -56,7 +58,8 @@ function publicItem(row) {
     id: row.id, project_id: row.project_id, project_name: row.project_name, title: row.title,
     category: row.category, coverage: safeCoverage(row.coverage), credential_number: row.credential_number,
     summary: row.summary, version: row.version, status: row.status,
-    file_available: row.status === 'available', redacted: row.file_variant === 'redacted'
+    file_available: row.status === 'available', preview_available: row.status === 'available' && !row.download_only,
+    redacted: row.file_variant === 'redacted'
   };
 }
 
@@ -114,9 +117,12 @@ export async function listProjectArchive(pool, user, input, { search = false } =
       const scope = await client.query('SELECT id FROM app_private.project_archive_projects() WHERE id=$1', [projectId]);
       if (!scope.rows.length) throw new HttpError(403, '无权查看该项目档案', 'archive_project_forbidden');
     }
-    const { rows } = await client.query(`SELECT ${itemColumns},i.aliases
+    const { rows } = await client.query(`SELECT ${itemColumns},i.aliases || ARRAY(
+      SELECT duplicate.title FROM app_private.project_archive_items duplicate
+      WHERE duplicate.duplicate_of=i.id AND duplicate.project_id=i.project_id) AS aliases
       FROM app_private.project_archive_items i JOIN app_private.project_archive_projects() p ON p.id=i.project_id
-      WHERE ($1::text IS NULL OR i.project_id=$1) AND ($2::uuid IS NULL OR i.id=$2)
+      WHERE i.duplicate_of IS NULL AND ($1::text IS NULL OR i.project_id=$1)
+        AND ($2::uuid IS NULL OR i.id=$2 OR EXISTS(${duplicateMatch} AND duplicate.id=$2))
       ORDER BY p.name,i.title,i.id`, [projectId || null, id]);
     return catalog(rows, request, search ? SEARCH_LIMIT : PROJECT_LIMIT);
   }, { repeatableReadOnly: true });
@@ -154,7 +160,8 @@ async function readApprovedFile(uploadDir, row) {
   const failure = () => new HttpError(409, '已发布文件暂不可用，请联系管理员核对档案', 'archive_file_unavailable');
   const usualKey = `project-archive/${row.id}${ext}`;
   const originalKey = row.file_variant === 'ordinary' && row.storage_key === `project-archive/${row.id}-original${ext}`;
-  if (!['.pdf', '.png', '.jpg'].includes(ext) || (row.storage_key !== usualKey && !originalKey)) throw failure();
+  const ordinaryFormat = ['.pdf', '.png', '.jpg'].includes(ext);
+  if (ext === '.ofd' ? !originalKey : (!ordinaryFormat || (row.storage_key !== usualKey && !originalKey))) throw failure();
   let file;
   try {
     file = await open(path.join(uploadDir, row.storage_key), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
@@ -162,6 +169,10 @@ async function readApprovedFile(uploadDir, row) {
     if (!stat.isFile() || stat.size < 1 || stat.size > MAX_ARCHIVE_BYTES) throw failure();
     const buffer = await file.readFile();
     if (buffer.length !== stat.size || createHash('sha256').update(buffer).digest('hex') !== row.file_sha256) throw failure();
+    if (ext === '.ofd') {
+      if (!buffer.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) throw failure();
+      return { buffer, ext, type: 'application/ofd' };
+    }
     let detected;
     try { detected = libraryFileType(buffer, row.storage_key); }
     catch (error) { if (error instanceof HttpError) throw failure(); throw error; }
@@ -181,16 +192,19 @@ export async function loadProjectArchiveFile(pool, user, uploadDir, inputId, inp
   const row = await withIdentity(pool, user.id, async client => (await client.query(`SELECT
     i.id,i.project_id,i.title,i.status,i.file_variant,i.storage_key,i.file_sha256
     FROM app_private.project_archive_items i JOIN app_private.project_archive_projects() p ON p.id=i.project_id
-    WHERE i.id=$1`, [id])).rows[0]);
+    WHERE i.duplicate_of IS NULL AND (i.id=$1 OR EXISTS(${duplicateMatch} AND duplicate.id=$1))`, [id])).rows[0]);
   if (!row) throw notFound();
   if (row.status !== 'available') throw new HttpError(409, unavailable[row.status], row.status);
+  if (inline && row.storage_key?.endsWith('.ofd')) {
+    throw new HttpError(415, 'OFD 原件请下载后查看', 'archive_download_only');
+  }
   if (archiveFileJobs >= 2) throw new HttpError(429, '正在读取其他档案，请稍后再试', 'archive_busy');
   archiveFileJobs++;
   try {
     const approved = await readApprovedFile(uploadDir, row);
     const delivered = await withIdentity(pool, user.id, async client => (await client.query(
       'SELECT app_private.record_project_archive_access($1,$2,$3,$4,$5,$6) AS allowed',
-      [id, row.project_id, row.file_sha256, row.file_variant, row.title, inline ? 'preview' : 'download'])).rows[0].allowed);
+      [row.id, row.project_id, row.file_sha256, row.file_variant, row.title, inline ? 'preview' : 'download'])).rows[0].allowed);
     if (!delivered) throw notFound();
     const safeTitle = Array.from(row.title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/gu, '_')).slice(0, 120).join('');
     const name = `${safeTitle}${row.file_variant === 'redacted' ? '_脱敏版' : ''}${approved.ext}`;

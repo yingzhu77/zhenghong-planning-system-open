@@ -221,3 +221,39 @@ test('approved originals use a separate storage key and retain the project acces
     assert.equal((await PDFDocument.load(file)).getSubject(), secret);
   }
 });
+
+test('archive duplicates preserve same-project links and OFD originals remain downloadable', { timeout: 45000 }, async t => {
+  const { ids, admin, request, login, data, bytes, publishedFile } = await fixture(t);
+  const resident = await login('demo-pm-res'), commercial = await login('demo-pm-com');
+  const alias = await addItem(admin, { project: 'demo-res', title: 'WPS 重复占位', status: 'missing_original' });
+  await assert.rejects(admin.query('UPDATE app_private.project_archive_items SET duplicate_of=$2 WHERE id=$1', [ids.com, ids.res]));
+  await admin.query('UPDATE app_private.project_archive_items SET duplicate_of=$2 WHERE id=$1', [alias, ids.res]);
+  const list = await data(`${api}/list`, resident, { project_id: 'demo-res' });
+  assert.ok(!list.items.some(item => item.id === alias));
+  for (const [route, params] of [['list', { project_id: 'demo-res', id: alias }], ['search', { q: 'WPS 重复占位' }]]) {
+    assert.deepEqual((await data(`${api}/${route}`, resident, params)).items.map(item => item.id), [ids.res]);
+  }
+  assert.equal((await request(`${api}/${alias}?inline=1`, commercial)).status, 404);
+  const original = await request(`${api}/${alias}`, resident);
+  assert.equal(original.status, 200);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), bytes);
+  assert.equal((await admin.query('SELECT item_id FROM app_private.project_archive_access_events')).rows[0].item_id, ids.res);
+
+  const ofd = await addItem(admin, { project: 'demo-res', title: '版式许可证', status: 'missing_original' });
+  const storageKey = `project-archive/${ofd}-original.ofd`;
+  const container = Buffer.from('504b03044f46442e786d6c', 'hex');
+  await writeFile(path.join(path.dirname(publishedFile), path.basename(storageKey)), container);
+  await admin.query(`UPDATE app_private.project_archive_items SET status='available',
+    requires_redaction=false,file_variant='ordinary',storage_key=$2,file_sha256=$3 WHERE id=$1`,
+    [ofd, storageKey, createHash('sha256').update(container).digest('hex')]);
+  const listed = (await data(`${api}/search`, resident, { q: '版式许可证' })).items[0];
+  assert.equal(listed.file_available, true);
+  assert.equal(listed.preview_available, false);
+  assert.equal((await request(`${api}/${ofd}?inline=1`, resident)).status, 415);
+  assert.equal((await request(`${api}/${ofd}`, commercial)).status, 404);
+  const downloaded = await request(`${api}/${ofd}`, resident);
+  assert.equal(downloaded.status, 200);
+  assert.match(downloaded.headers.get('content-disposition'), /^attachment/);
+  assert.equal(downloaded.headers.get('content-type'), 'application/ofd');
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), container);
+});

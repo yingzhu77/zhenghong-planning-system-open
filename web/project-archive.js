@@ -145,8 +145,8 @@
       + '</div>' + (coverage ? '<ul class="archive-coverage" aria-label="适用范围">' + coverage + '</ul>' : '')
       + (item.summary ? '<p>' + esc(item.summary) + '</p>' : '') + '</div>'
       + '<div class="archive-entry-actions"><span class="badge' + (open ? ' green' : '') + '">' + (open && item.redacted ? '脱敏版' : status) + '</span>'
-      + (open ? '<a class="btn ghost sm" href="' + esc(file) + '?inline=1" target="_blank" rel="noopener">预览</a>'
-        + '<a class="btn ghost sm" href="' + esc(file) + '">下载</a>' : '') + '</div></article>';
+      + (open && item.preview_available !== false ? '<a class="btn ghost sm" href="' + esc(file) + '?inline=1" target="_blank" rel="noopener">预览</a>' : '')
+      + (open ? '<a class="btn ghost sm" href="' + esc(file) + '">' + (item.preview_available === false ? '下载 OFD 原件' : '下载') + '</a>' : '') + '</div></article>';
   }
 
   function html() {
@@ -164,7 +164,7 @@
       + (project && target.item ? '<button class="btn ghost" type="button" data-archive-project="' + esc(project.id)
         + '" onclick="ProjectArchive.selectProject(this.dataset.archiveProject)">查看项目全部档案</button>' : '') + '</div>';
     var items = result?.items || [];
-    var rows = items.map(function (item) { return row(item, view, item.id === target.item); }).join('');
+    var rows = items.map(function (item) { return row(item, view, !!target.item && items.length === 1); }).join('');
     var empty = target.item ? '此条目已不存在或超出当前查阅范围。' : searchMode ? '没有匹配的资料。' : review ? '暂无归属待核条目。' : '暂无符合条件的档案。';
     return '<section class="card project-archive"><div class="archive-header"><h2>' + esc(heading) + '</h2><div class="archive-header-actions">'
       + (view !== 'projectArchive' ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchive\')">项目档案</button>' : '')
