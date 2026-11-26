@@ -69,6 +69,7 @@
 .collaboration-table .collaboration-date { width: 15ch; }
 .collaboration-table .collaboration-actual { width: 20ch; }
 [data-next-month-table] .collaboration-task { width: auto; }
+[data-next-month-table] .collaboration-date { width: 19ch; }
 .planning-shell .collaboration-entry .collaboration-table > thead > tr > th {
   color: #365170;
   background: #f3f6fa;
@@ -184,6 +185,28 @@
 }
 [data-collaboration-items] .collaboration-item-name {
   grid-column: 1 / -1;
+}
+[data-collaboration-items].collaboration-item-actions-only {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+[data-next-item-editor] td {
+  background: #f7f9fc;
+}
+[data-next-item-editor] [data-item-label] {
+  display: none;
+}
+[data-next-item-editor] [data-item-editor] {
+  margin-top: 0;
+  text-align: left;
+}
+[data-next-item-editor] select,
+[data-next-item-editor] input[type="date"] {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 6px;
 }
 [data-item-status]:empty,
 [data-month-plan-status]:empty {
@@ -335,6 +358,9 @@
     padding: 5px 0;
     border: 0;
   }
+  .planning-shell .collaboration-entry [data-next-month-table] .collaboration-table > tbody > tr > td {
+    grid-template-columns: 6.5em minmax(0, 1fr);
+  }
   .planning-shell .collaboration-entry .collaboration-table .collaboration-empty-row > td {
     display: block;
   }
@@ -343,6 +369,9 @@
   }
   .collaboration-cell .ql-editor {
     font-size: 16px;
+  }
+  [data-next-item-editor] [data-item-field] {
+    min-width: 0;
   }
   .collaboration-table .collaboration-edit-item {
     grid-column: 2;
@@ -365,7 +394,8 @@
   .collaboration-meta,
   .collaboration-statusbar,
   .collaboration-cell [data-collaboration-cell-presence],
-  [data-collaboration-items] {
+  [data-collaboration-items],
+  [data-next-item-editor] {
     display: none !important;
   }
 }
