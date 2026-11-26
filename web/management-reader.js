@@ -2,8 +2,8 @@
 (function(global){
   'use strict';
   var cfg,S,uid,session,activeRoute='',generation=0,catalog=[],pages=new Map();
-  var VIEWS={managementPlans:'plans',managementCoord:'coordination',managementCompletion:'completions',managementMeetings:'meetings',managementArchive:'archive',managementLibrary:'projects',managementProjectPlan:'archive'};
-  var TITLES={managementPlans:'月计划与周进展',managementCoord:'协调需求',managementCompletion:'完成与延期记录',managementMeetings:'会议事项',managementArchive:'项目档案',managementLibrary:'资料共享'};
+  var VIEWS={managementPlans:'plans',managementCoord:'coordination',managementCompletion:'completions',managementMeetings:'meetings',managementArchive:'archive',managementProjectPlan:'archive'};
+  var TITLES={managementPlans:'月计划与周进展',managementCoord:'协调需求',managementCompletion:'完成与延期记录',managementMeetings:'会议事项'};
   var STATUS={pending:'待审核',approved:'已通过',rejected:'已退回',reopened:'已重新打开',open:'待处理',in_progress:'推进中',completed:'本人反馈完成',done:'已完成',closed:'已关闭',cancelled:'已取消'};
   var SOURCE={independent_coordination:'独立协调',report_coord:'报告协调需求',report_handover:'工作面移交'};
   var MEETING={requirement:'会议要求事项',special:'专项会议决议事项',legacy:'原会议事项（待分类）'};
@@ -19,10 +19,11 @@
   function page(route){if(!pages.has(route))pages.set(route,{project:'',month:currentMonth(),tab:'plan',data:null,busy:false,pending:null,error:'',revision:0});return pages.get(route);}
   function projectId(route){return page(route).project || null;}
   function projects(){return catalog.slice();}
-  function selectionRequired(route){return route==='managementArchive' || route==='managementLibrary' || route==='managementProjectPlan';}
+  function selectionRequired(route){return route==='managementArchive' || route==='managementProjectPlan';}
+  function active(route){return S.view===route || route==='managementArchive' && cfg.embeddedArchive?.();}
   async function load(route,options){
     options=options || {};
-    if(!allowed() || !VIEWS[route] || S.view!==route)return false;
+    if(!allowed() || !VIEWS[route] || !active(route))return false;
     var p=page(route),more=!!options.more;
     if(options.project!==undefined && p.project!==options.project){
       p.project=options.project;p.revision++;p.busy=false;p.pending=null;p.data=null;p.error='';p.tab='knowledge';
@@ -35,7 +36,7 @@
     if(route==='managementPlans')request.month=p.month;
     if(selected)request.project_id=selected;
     if(more)request.cursor=p.data.next_cursor;
-    function live(){return generation===epoch && uid===identity && S.uid===identity && session===login && S.session===login && S.view===route && allowed() && p.revision===version && p.project===selected;}
+    function live(){return generation===epoch && uid===identity && S.uid===identity && session===login && S.session===login && active(route) && allowed() && p.revision===version && p.project===selected && (route!=='managementArchive' || S.view===route || selected===S.materials.project);}
     p.busy=true;p.error='';
     p.pending=(async function(){
       try{
@@ -69,7 +70,7 @@
     var p=page(S.view);p.month=value;p.revision++;p.busy=false;p.pending=null;p.data=null;p.error='';
     var route=S.view,pending=load(route);cfg.render();await pending;if(S.view===route && allowed())cfg.render();
   }
-  function archiveTab(value){if(!allowed() || S.view!=='managementArchive' || !['knowledge','plan','basic','planning','products','areas','units','standards'].includes(value))return;page(S.view).tab=value;cfg.render();}
+  function archiveTab(value){if(!allowed() || !active('managementArchive') || !['knowledge','plan','basic','planning','products','areas','units','standards'].includes(value))return;page('managementArchive').tab=value;cfg.render();}
   function rich(row,key,fallback){return cfg.richItem(row,key,fallback || '—');}
   function text(value){return value===null || value===undefined || value===''?'—':esc(value);}
   function timestamp(value){
@@ -148,13 +149,13 @@
       helpers:cfg.archiveHelpers});
   }
   function html(route){
-    if(!allowed() || !VIEWS[route] || S.view!==route)return '<div class="card empty">没有管理查看权限。</div>';
+    if(!allowed() || !VIEWS[route] || !active(route))return '<div class="card empty">没有管理查看权限。</div>';
     var p=page(route),body=selectionRequired(route)?'':toolbar(route,p);
+    if(route==='managementArchive' && S.view!==route && p.project!==S.materials.project)return '<div class="card empty">正在读取项目概况…</div>';
     if(p.error)body+='<div class="notice err" role="alert">'+esc(p.error)+'</div>';
     if(p.busy)body+='<p class="muted" role="status">正在读取只读资料…</p>';
     if(p.data){
       if(route==='managementArchive')body+=p.project?archive(p):'<div class="card empty">没有可查看的项目。</div>';
-      else if(route==='managementLibrary')body+=p.project && global.ProjectLibrary?global.ProjectLibrary.html(p.project):'<div class="card empty">没有可查看的项目资料。</div>';
       else if(route==='managementProjectPlan')body+=cfg.projectPlan((p.data.archive?.milestones || []).filter(function(row){return row.project_id===p.project;}),false);
       else body+=(route==='managementPlans'?'<p class="management-reader-basis">按月份查看已确认月计划及关联的已提交周进展。核心节点可在「项目资料 → 项目计划」查看。</p>':route==='managementCoord'?'<p class="management-reader-basis">报告来源展示当前周的协调需求与工作面移交；独立协调展示已保存记录。未明确归属项目的记录仍标注“未指定项目”，并按报告候选项目范围参与筛选。</p>':route==='managementCompletion'?'<p class="management-reader-basis">以下为申报时事项快照和已保存的审核状态、说明及历史记录。</p>':'')
         +(p.data.rows.length?p.data.rows.map(function(row){return route==='managementPlans'?plan(row):record(row,route);}).join(''):'<div class="card empty">'+(route==='managementPlans'?'当前月份和项目范围暂无已确认月计划。':'当前范围暂无已保存记录。')+'</div>')

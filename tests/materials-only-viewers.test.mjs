@@ -18,6 +18,14 @@ import {loadFile} from '../server/files.mjs';
 
 const viewer={id:'materials-viewer'},ops={id:'demo-ops'},pm={id:'demo-pm-com'};
 const denied=e=>[403,404].includes(e.status),password='anonymous-password';
+function projectNavigation(page){
+ const nav=page.locator('.planning-mainnav');
+ return {nav,trigger:nav.locator('.planning-primary-trigger',{hasText:/^项目资料$/}),menu:nav.locator('[aria-label="项目资料子菜单"]')};
+}
+async function openProjectPage(page,name){
+ const {trigger,menu}=projectNavigation(page);
+ await trigger.click();await menu.getByRole('button',{name,exact:true}).click();
+}
 async function fixture(t){
  const db=await initializedDatabase();t.after(()=>db.close());const admin=testPool(db,null),pool=testPool(db);
  const accounts=await seedDemo(admin);
@@ -91,6 +99,7 @@ test('materials downloads retain password, watermark, audit, project and origina
 test('actual Edge login opens materials only and desktop and narrow layouts remain usable',{timeout:90000},async t=>{
  const f=await fixture(t),{createApp}=await import('../server/app.mjs'),{chromium,expect}=await import('@playwright/test');
  const dir=await mkdtemp(path.join(os.tmpdir(),'materials-browser-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ await f.admin.query("INSERT INTO app_private.project_personnel_admins(user_id,project_id) VALUES($1,'demo-com')",[viewer.id]);
  const app=createApp({pool:f.pool,config:{authCodeSecret:randomUUID()+randomUUID(),readOnly:false,publicOrigin:'',cookieSecure:false,sessionHours:1,uploadDir:dir,mailer:{configured:false}}});
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  const url='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];
@@ -102,17 +111,18 @@ test('actual Edge login opens materials only and desktop and narrow layouts rema
   await expect(page.locator('.planning-mainnav')).toContainText('项目资料');
   await expect(page.locator('.planning-mainnav')).not.toContainText('计划总览');
   await expect(page.locator('.planning-mainnav')).not.toContainText('事项管理');
+  const settings=page.locator('.planning-mainnav').getByRole('button',{name:'系统设置',exact:true});
+  await settings.click();await expect(page.locator('.planning-mainnav').getByRole('button',{name:'本项目人员',exact:true})).toBeVisible();
   await expect(page.locator('.planning-mainnav').getByRole('button',{name:'资料搜索',exact:true})).toHaveCount(0);
-  const features=page.getByRole('navigation',{name:'项目资料功能'});
-  await expect(features.getByRole('button',{name:'项目计划',exact:true})).toHaveCount(0);
-  const overview=features.getByRole('button',{name:'项目概况',exact:true});
-  await overview.click();await expect(overview).toHaveAttribute('aria-current','page');
+  const {trigger,menu}=projectNavigation(page);
+  await trigger.click();await expect(menu.getByRole('button')).toHaveText(['项目资料']);
+  await menu.getByRole('button',{name:'项目资料',exact:true}).click();
+  for(const section of ['overview','archive','library'])await expect(page.locator('#project-materials-'+section)).toBeVisible();
   await expect(page.locator('main textarea, main input[type=file], main [contenteditable=true]')).toHaveCount(0);
   await page.screenshot({path:path.join(artifacts,'materials-desktop.png'),fullPage:true});
   await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(artifacts,'materials-narrow.png'),fullPage:true});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
   for(const view of ['plans','coordination','meetings','completions'])assert.equal((await page.request.post(url+'/api/management-read',{headers:{Origin:url},data:{view}})).status(),403);
-  await features.getByRole('button',{name:'资料共享',exact:true}).click();await expect(page.locator('main')).toContainText('资料共享');
   await expect(page.locator('#project-materials-project')).toHaveValue('demo-com');
   assert.equal((await page.request.post(url+'/api/db',{headers:{Origin:url},data:{table:'profiles',operation:'update',filters:[{column:'user_id',value:viewer.id}],values:{viewer_access:'full'}}})).status(),403);
   assert.deepEqual(errors,[]);
@@ -136,61 +146,86 @@ test('actual Edge browses scoped project archives, searches and opens the indexe
  await insert('demo-com','示例出让合同','土地出让','二期','B地块','pending_redaction');
  await insert('demo-com','示例目录参照','施工许可','一期','A地块','missing_original');
  await insert('demo-res','跨项目搜索夹具','规划许可','一期','A地块','missing_original');
+ const image=await sharp({create:{width:300,height:150,channels:3,background:'#eee'}}).png().toBuffer();
+ await uploadProjectDocument(f.pool,pm,dir,{project_id:'demo-com',filename:'commercial.png',title:'商业共享资料'},image);
+ await uploadProjectDocument(f.pool,{id:'demo-pm-res'},dir,{project_id:'demo-res',filename:'residential.png',title:'住宅共享资料'},image);
  const app=createApp({pool:f.pool,config:{authCodeSecret:randomUUID()+randomUUID(),readOnly:false,publicOrigin:'',cookieSecure:false,sessionHours:1,uploadDir:dir,mailer:{configured:false}}});
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  const url='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];
  const artifacts=path.resolve('.local/project-archive-browser');await mkdir(artifacts,{recursive:true});
  try{
   const page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',e=>errors.push(e.message));
-  const main=page.locator('main');
+  const main=page.locator('main'),archive=main.locator('#project-materials-archive');
   await page.goto(url);await page.locator('#email').fill('materials@example.invalid');await page.locator('#password').fill(password);
   await page.getByRole('button',{name:'登录',exact:true}).click();
-  await page.locator('.planning-mainnav').getByRole('button',{name:'项目资料',exact:true}).click();
-  await main.getByRole('navigation',{name:'项目资料功能'}).getByRole('button',{name:'项目档案',exact:true}).click();
+  await openProjectPage(page,'项目资料');
   await expect(main.locator('#project-materials-project option[value="demo-com"]')).toHaveCount(1);
   await expect(main.locator('#project-materials-project option[value="demo-res"]')).toHaveCount(0);
   await main.locator('#project-materials-project').selectOption('demo-com');
-  await expect(main).toContainText('原件未入档');
-  const pending=main.locator('article').filter({hasText:'示例出让合同'});
+  await expect(archive).toContainText('原件未入档');
+  const pending=archive.locator('article').filter({hasText:'示例出让合同'});
   await expect(pending).toContainText('待脱敏');
   await expect(pending.getByRole('link')).toHaveCount(0);
-  await main.getByLabel('分期',{exact:true}).selectOption('一期');
-  await expect(main).not.toContainText('示例出让合同');
-  await main.getByLabel('地块',{exact:true}).selectOption('A地块');
-  await main.getByLabel('资料类别',{exact:true}).selectOption('规划许可');
-  await expect(main.getByRole('article')).toHaveCount(1);
-  await expect(main.getByRole('article')).toContainText('A地块');
+  await archive.getByLabel('分期',{exact:true}).selectOption('一期');
+  await expect(archive).not.toContainText('示例出让合同');
+  await archive.getByLabel('地块',{exact:true}).selectOption('A地块');
+  await archive.getByLabel('资料类别',{exact:true}).selectOption('规划许可');
+  await expect(archive.getByRole('article')).toHaveCount(1);
+  await expect(archive.getByRole('article')).toContainText('A地块');
   await page.screenshot({path:path.join(artifacts,'project-desktop.png'),fullPage:true});
 
-  await main.getByRole('button',{name:'搜索资料',exact:true}).click();
-  await main.getByRole('searchbox',{name:'资料关键词'}).fill('示例档案别名');
-  await main.getByRole('button',{name:'搜索',exact:true}).click();
-  await expect(main.getByRole('article')).toHaveCount(3);
-  await expect(main).not.toContainText('跨项目搜索夹具');
+  await archive.getByRole('button',{name:'搜索资料',exact:true}).click();
+  await archive.getByRole('searchbox',{name:'资料关键词'}).fill('示例档案别名');
+  await archive.getByRole('button',{name:'搜索',exact:true}).click();
+  await expect(archive.getByRole('article')).toHaveCount(3);
+  await expect(archive).not.toContainText('跨项目搜索夹具');
+  await expect(main.locator('#project-materials-overview')).toBeVisible();
+  await expect(main.locator('#project-materials-library')).toBeVisible();
+  await expect(main.locator('#project-materials-project')).toHaveValue('demo-com');
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:path.join(artifacts,'search-narrow.png'),fullPage:true});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
-  await main.getByRole('link',{name:'示例建设工程规划许可'}).click();
+  await archive.getByRole('link',{name:'示例建设工程规划许可'}).click();
   await expect(page).toHaveURL(new RegExp(`#project-archive\\?project=demo-com&item=${id}$`));
-  await expect(main.locator('#archive-focused-item')).toBeFocused();
-  await expect(main.getByRole('article')).toHaveCount(1);
-  await expect(main).toContainText('脱敏版');
+  await expect(archive.locator('#archive-focused-item')).toBeFocused();
+  await expect(archive.locator('#archive-focused-item')).toBeInViewport();
+  await expect(archive.getByRole('article')).toHaveCount(1);
+  await expect(archive).toContainText('脱敏版');
   await page.reload();
-  await expect(main.locator('#archive-focused-item')).toContainText('示例建设工程规划许可');
+  await expect(archive.locator('#archive-focused-item')).toContainText('示例建设工程规划许可');
   const [preview,previewResponse]=await Promise.all([page.waitForEvent('popup'),
     page.context().waitForEvent('response',response=>response.url()===url+`/api/project-archive/${id}?inline=1`),
-    main.getByRole('link',{name:'预览',exact:true}).click()]);
+    archive.getByRole('link',{name:'预览',exact:true}).click()]);
   await expect(preview).toHaveURL(url+`/api/project-archive/${id}?inline=1`);
   assert.match(previewResponse.headers()['content-disposition'],/^inline/);
   assert.equal(previewResponse.headers()['content-type'],'application/pdf');
   await preview.close();
-  const [download]=await Promise.all([page.waitForEvent('download'),main.getByRole('link',{name:'下载',exact:true}).click()]);
+  const [download]=await Promise.all([page.waitForEvent('download'),archive.getByRole('link',{name:'下载',exact:true}).click()]);
   assert.match(download.suggestedFilename(),/脱敏/);
   assert.equal(await download.failure(),null);
   await f.admin.query('DELETE FROM public.project_members WHERE user_id=$1',[viewer.id]);
   await page.reload();
-  await expect(main.getByRole('alert')).toContainText('当前账号无法查看此项目档案');
+  await expect(archive.getByRole('alert')).toContainText('当前账号无法查看此项目档案');
   assert.equal((await page.request.get(url+`/api/project-archive/${id}?inline=1`)).status(),404);
+  const operator=f.accounts.find(account=>account.id===ops.id),operatorPage=await browser.newPage();
+  operatorPage.on('pageerror',e=>errors.push(e.message));
+  await operatorPage.goto(url);await operatorPage.locator('#email').fill(operator.email);await operatorPage.locator('#password').fill(operator.password);
+  await operatorPage.getByRole('button',{name:'登录',exact:true}).click();await openProjectPage(operatorPage,'项目资料');
+  const operatorProject=operatorPage.locator('#project-materials-project'),operatorArchives=operatorPage.locator('#project-materials-archive');
+  const operatorLibrary=operatorPage.locator('#project-materials-library');
+  await operatorProject.selectOption('demo-com');await expect(operatorLibrary).toContainText('商业共享资料');
+  await operatorArchives.getByRole('button',{name:'归属待核',exact:true}).click();
+  await expect(operatorArchives.getByRole('heading',{name:'项目档案 · 归属待核',exact:true})).toBeVisible();
+  await expect(operatorLibrary).toContainText('商业共享资料');
+  await operatorArchives.getByRole('button',{name:'搜索资料',exact:true}).click();
+  await operatorArchives.getByRole('searchbox',{name:'资料关键词'}).fill('跨项目搜索夹具');
+  await operatorArchives.getByRole('button',{name:'搜索',exact:true}).click();
+  await operatorArchives.getByRole('link',{name:'跨项目搜索夹具'}).click();
+  await expect(operatorProject).toHaveValue('demo-res');
+  await expect(operatorArchives.locator('#archive-focused-item')).toBeFocused();
+  await expect(operatorPage.locator('#project-materials-overview')).toBeVisible();
+  await expect(operatorLibrary).toContainText('住宅共享资料');
+  await expect(operatorLibrary).not.toContainText('商业共享资料');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();await new Promise(r=>{server.close(r);server.closeAllConnections?.();});}
 });
@@ -200,13 +235,15 @@ test('actual Edge shares the project selection across roles and saves project pl
  const dir=await mkdtemp(path.join(os.tmpdir(),'project-materials-browser-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const scoped=await createUser(f.admin,{userId:'scoped-project-reader',email:'scoped-reader@example.invalid',name:'匿名项目查看人',role:'viewer',viewerScope:'projects',projects:['demo-com'],password});
  const full=await createUser(f.admin,{userId:'full-project-reader',email:'full-reader@example.invalid',name:'匿名全项目查看人',role:'viewer',password});
- await f.admin.query("INSERT INTO app_private.project_archive_grants(user_id,granted_by) VALUES('demo-pm-res','demo-ops')");
+ const capable=await createUser(f.admin,{userId:'management-pm',email:'management-pm@example.invalid',name:'匿名扩展查看提报人',role:'pm',managementViewer:true,projects:['demo-res'],password});
+ const archiveReader=await createUser(f.admin,{userId:'archive-only-reader',email:'archive-only@example.invalid',name:'匿名档案查看人',role:'pm',password});
+ await f.admin.query("INSERT INTO app_private.project_archive_grants(user_id,granted_by) VALUES('demo-pm-res','demo-ops'),($1,'demo-ops')",[archiveReader.userId]);
  await f.admin.query("UPDATE public.milestones SET discipline='工程',biz_line='土建工程（东地块）' WHERE project_id='demo-com' AND name='东地块结构封顶'");
  const before=(await f.admin.query("SELECT id,project_id,sort_order,discipline,biz_line,done FROM public.milestones WHERE name='东地块结构封顶'")).rows[0];
  const app=createApp({pool:f.pool,config:{authCodeSecret:randomUUID()+randomUUID(),readOnly:false,publicOrigin:'',cookieSecure:false,sessionHours:1,uploadDir:dir,mailer:{configured:false}}});
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  const url='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];
- const artifacts=path.resolve('.local/project-materials-browser');await mkdir(artifacts,{recursive:true});
+ const artifacts=path.resolve('.local/project-materials-pages-browser');await mkdir(artifacts,{recursive:true});
  const demo=id=>f.accounts.find(account=>account.id===id);
  const name='东地块结构封顶（复核）',standard='完成主体结构及分段验收记录',planDate='2027-06-18',forecastDate='2027-06-19';
  try{
@@ -217,38 +254,50 @@ test('actual Edge shares the project selection across roles and saves project pl
    {account:demo('demo-pm-com'),projects:['demo-com'],allNodes:false,archive:true},
    {account:{...scoped,password},projects:['demo-com'],allNodes:true,archive:true},
    {account:{...full,password},projects:['demo-com','demo-res'],allNodes:true},
-   {account:demo('demo-pm-res'),projects:['demo-com','demo-res'],archiveOnly:true}
+   {account:{...capable,password},projects:['demo-com','demo-res'],allNodes:true},
+   {account:demo('demo-pm-res'),projects:['demo-com','demo-res'],archiveOnly:true,ownPlan:true},
+   {account:{...archiveReader,password},projects:['demo-com','demo-res'],archiveOnly:true}
   ]){
-   const {account,projects,edit,allNodes,archive,archiveOnly,legacyAdmin}=testCase;
+   const {account,projects,edit,allNodes,archive,archiveOnly,ownPlan,legacyAdmin}=testCase;
    const page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',e=>errors.push(e.message));
    try{
     await page.goto(url);await page.locator('#email').fill(account.email);await page.locator('#password').fill(account.password);
     await page.getByRole('button',{name:'登录',exact:true}).click();
-    const nav=page.locator('.planning-mainnav');
-    await nav.getByRole('button',{name:'项目资料',exact:true}).click();
+    const {nav,trigger,menu}=projectNavigation(page);
+    await openProjectPage(page,'项目资料');
     await expect(nav.getByRole('button',{name:'资料搜索',exact:true})).toHaveCount(0);
     await expect(nav.getByRole('button',{name:'项目档案',exact:true})).toHaveCount(0);
-    const features=page.getByRole('navigation',{name:'项目资料功能'}), project=page.locator('#project-materials-project'),main=page.locator('main');
+    const project=page.locator('#project-materials-project'),main=page.locator('main');
+    const overview=main.locator('#project-materials-overview'),archives=main.locator('#project-materials-archive'),library=main.locator('#project-materials-library');
     await expect(project.locator('option[value="demo-com"]')).toHaveCount(1);
     assert.deepEqual((await project.locator('option:not([value=""])').evaluateAll(items=>items.map(x=>x.value))).sort(),projects);
     await project.selectOption('demo-com');
+    await expect(project).toHaveValue('demo-com');
+    await expect(project).toHaveCount(1);
     if(archiveOnly){
-     await expect(features.getByRole('button')).toHaveText(['项目档案']);
+     await expect(archives).toBeVisible();
+     await expect(overview).toHaveCount(0);await expect(library).toHaveCount(0);
+     await trigger.click();await expect(menu.getByRole('button')).toHaveText(ownPlan?['项目资料','项目计划']:['项目资料']);
      await expect(main).not.toContainText('东地块结构封顶');
      const res=await page.request.post(url+'/api/db',{headers:{Origin:url},data:{table:'milestones',operation:'select',filters:[{column:'project_id',value:'demo-com'}]}});
      assert.equal(res.status(),200);
      assert.deepEqual((await res.json()).data,[]);
-     await project.selectOption('demo-res');
-     await features.getByRole('button',{name:'项目计划',exact:true}).click();
-     await expect(main).toContainText('主体结构封顶');
+     if(ownPlan){
+      await menu.getByRole('button',{name:'项目计划',exact:true}).click();
+      await expect(project).toHaveValue('demo-res');
+      await expect(project.locator('option[value="demo-com"]')).toHaveCount(0);
+      await expect(main).toContainText('主体结构封顶');
+     }
      continue;
     }
-    await expect(features.getByRole('button')).toHaveText(archive?['项目概况','项目档案','资料共享','项目计划']:['项目概况','资料共享','项目计划']);
-    for(const feature of ['项目概况','资料共享','项目计划']){
-     await features.getByRole('button',{name:feature,exact:true}).click();
-     await expect(project).toHaveValue('demo-com');
-     await expect(project).toHaveCount(1);
-    }
+    await expect(overview).toBeVisible();await expect(library).toBeVisible();
+    await expect(archives).toHaveCount(archive?1:0);
+    await expect(main.locator('.project-plan,.personal-nodes')).toHaveCount(0);
+    await trigger.click();await expect(menu.getByRole('button')).toHaveText(['项目资料','项目计划']);
+    if(edit)await page.screenshot({path:path.join(artifacts,'materials-menu-desktop.png'),fullPage:true});
+    await menu.getByRole('button',{name:'项目计划',exact:true}).click();
+    await expect(project).toHaveValue('demo-com');
+    await expect(main.locator('#project-materials-overview,#project-materials-archive,#project-materials-library')).toHaveCount(0);
     await expect(main).toContainText(edit?'东地块结构封顶':name);
     if(allNodes)await expect(main).toContainText('正式开业');
     else await expect(main).not.toContainText('正式开业');
@@ -272,8 +321,8 @@ test('actual Edge shares the project selection across roles and saves project pl
      await expect(page.getByText('节点已更新或已超出当前权限。请刷新后核对再保存。',{exact:true})).toBeVisible();
      assert.equal((await f.admin.query('SELECT standard FROM public.milestones WHERE id=$1',[before.id])).rows[0].standard,concurrentStandard);
      await page.reload();
-     await nav.getByRole('button',{name:'项目资料',exact:true}).click();await project.selectOption('demo-com');
-     await features.getByRole('button',{name:'项目计划',exact:true}).click();
+     await openProjectPage(page,'项目资料');await project.selectOption('demo-com');
+     await expect(archives).toBeVisible();await openProjectPage(page,'项目计划');
      await expect(main.getByRole('row').filter({hasText:name})).toContainText(concurrentStandard);
      await page.screenshot({path:path.join(artifacts,'plan-desktop.png'),fullPage:true});
      await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(artifacts,'plan-narrow.png'),fullPage:true});
@@ -286,6 +335,8 @@ test('actual Edge shares the project selection across roles and saves project pl
       assert.equal((await f.admin.query('SELECT name FROM public.milestones WHERE id=$1',[before.id])).rows[0].name,name);
      }
     }
+    await openProjectPage(page,'项目资料');
+    await expect(project).toHaveValue('demo-com');await expect(overview).toBeVisible();await expect(library).toBeVisible();
    }finally{await page.close();}
   }
   assert.deepEqual(errors,[]);

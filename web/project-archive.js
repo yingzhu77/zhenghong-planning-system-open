@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
 
-  var cfg, identity, session, page, revision = 0;
+  var cfg, identity, session, page, revision = 0, mode = 'projectArchive';
   var projects = [], result = null, error = '', loading = false, focusItem = false;
   var search = { q: '', project_id: '' };
   var filters = { phase: '', parcel: '', category: '' };
@@ -16,6 +16,7 @@
   function reset() {
     revision++;
     page = null;
+    mode = 'projectArchive';
     projects = [];
     result = null;
     error = '';
@@ -35,6 +36,7 @@
     if (next === page) return;
     revision++;
     page = next;
+    mode = 'projectArchive';
     projects = [];
     result = null;
     error = '';
@@ -44,7 +46,7 @@
   }
 
   function active() {
-    return cfg.S.profile?.status === 'approved' && ['projectArchive', 'projectArchiveSearch', 'projectArchiveReview'].includes(cfg.S.view);
+    return cfg.S.profile?.status === 'approved' && cfg.S.view === 'projectArchive';
   }
 
   function checked(response) {
@@ -54,11 +56,12 @@
 
   async function load(render, focusId) {
     if (!active()) return;
-    var request = ++revision, view = cfg.S.view, target = cfg.S.archiveTarget || {};
+    var request = ++revision, view = mode, target = cfg.S.archiveTarget || {};
     var selection = Object.assign({}, filters);
     var query = { q: search.q.trim(), project_id: search.project_id };
     function current() {
-      return request === revision && cfg.S.view === view && cfg.S.uid === identity && cfg.S.session === session;
+      return request === revision && active() && mode === view && cfg.S.uid === identity && cfg.S.session === session
+        && target.project === cfg.S.archiveTarget?.project && target.item === cfg.S.archiveTarget?.item;
     }
     loading = true;
     result = null;
@@ -150,10 +153,10 @@
   }
 
   function html() {
-    var view = cfg.S.view, target = view === 'projectArchive' ? cfg.S.archiveTarget || {} : {}, facets = result?.filters || {};
+    var view = mode, target = view === 'projectArchive' ? cfg.S.archiveTarget || {} : {}, facets = result?.filters || {};
     var searchMode = view === 'projectArchiveSearch', review = view === 'projectArchiveReview';
     var project = projects.find(function (item) { return item.id === target.project; });
-    var heading = searchMode ? '资料搜索' : review ? '归属待核' : project ? project.name + ' · 项目档案' : '项目档案';
+    var heading = searchMode ? '项目档案 · 资料搜索' : review ? '项目档案 · 归属待核' : project ? project.name + ' · 项目档案' : '项目档案';
     var controls = searchMode ? '<form class="archive-controls" role="search" onsubmit="ProjectArchive.submit(event,this)">'
       + '<div class="archive-field archive-query"><label for="archive-query">资料关键词</label><input id="archive-query" type="search" name="q" maxlength="200" required value="' + esc(search.q)
       + '" oninput="ProjectArchive.searchInput(this.name,this.value)" placeholder="项目、资料名称、证号、分期或楼栋"></div>'
@@ -166,9 +169,9 @@
     var rows = items.map(function (item) { return row(item, view, !!target.item && items.length === 1); }).join('');
     var empty = target.item ? '此条目已不存在或超出当前查阅范围。' : searchMode ? '没有匹配的资料。' : review ? '暂无归属待核条目。' : '暂无符合条件的档案。';
     return '<section class="card project-archive"><div class="archive-header"><h2>' + esc(heading) + '</h2><div class="archive-header-actions">'
-      + (view !== 'projectArchive' ? '<button type="button" class="btn ghost sm" onclick="App.materialTab(\'projectArchive\')">返回项目档案</button>' : '')
-      + (!searchMode ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchiveSearch\')">搜索资料</button>' : '')
-      + (!review && cfg.S.profile.role === 'ops' ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchiveReview\')">归属待核</button>' : '')
+      + (view !== 'projectArchive' ? '<button id="archive-return" type="button" class="btn ghost sm" onclick="ProjectArchive.openMode(\'projectArchive\')">返回项目档案</button>' : '')
+      + (!searchMode ? '<button id="archive-open-search" type="button" class="btn ghost sm" onclick="ProjectArchive.openMode(\'projectArchiveSearch\')">搜索资料</button>' : '')
+      + (!review && cfg.S.profile.role === 'ops' ? '<button type="button" class="btn ghost sm" onclick="ProjectArchive.openMode(\'projectArchiveReview\')">归属待核</button>' : '')
       + '</div></div>' + controls
       + (loading ? '<p class="archive-feedback" role="status">正在读取资料…</p>' : '')
       + (error ? '<p class="notice err" role="alert">' + esc(error) + '</p>' : '')
@@ -185,19 +188,19 @@
   }
 
   function filter(key, value) {
-    if (cfg.S.view !== 'projectArchive' || !Object.hasOwn(filters, key)) return;
+    if (!active() || mode !== 'projectArchive' || !Object.hasOwn(filters, key)) return;
     filters[key] = value;
     if (key === 'phase') filters.parcel = '';
     return load(true, 'archive-' + key);
   }
 
   function searchInput(key, value) {
-    if (cfg.S.view === 'projectArchiveSearch' && Object.hasOwn(search, key)) search[key] = value;
+    if (active() && mode === 'projectArchiveSearch' && Object.hasOwn(search, key)) search[key] = value;
   }
 
   function submit(event, form) {
     event.preventDefault();
-    if (cfg.S.view !== 'projectArchiveSearch') return;
+    if (!active() || mode !== 'projectArchiveSearch') return;
     search.q = form.elements.q.value;
     search.project_id = form.elements.project_id.value;
     var focusId = global.document.activeElement?.id === 'archive-query' ? 'archive-query' : 'archive-search-submit';
@@ -208,6 +211,13 @@
     return cfg.open(project, '');
   }
 
+  function openMode(view) {
+    if (!active() || !['projectArchive','projectArchiveSearch','projectArchiveReview'].includes(view)) return;
+    if (view === 'projectArchiveReview' && cfg.S.profile.role !== 'ops') return;
+    mode = view;
+    return load(true, view === 'projectArchiveSearch' ? 'archive-query' : view === 'projectArchiveReview' ? 'archive-return' : 'archive-open-search');
+  }
+
   function follow(event, link) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -215,5 +225,5 @@
   }
 
   global.ProjectArchive = { configure: configure, reset: reset, html: html, load: load, afterRender: afterRender,
-    filter: filter, searchInput: searchInput, submit: submit, selectProject: selectProject, follow: follow };
+    filter: filter, searchInput: searchInput, submit: submit, selectProject: selectProject, follow: follow, openMode: openMode };
 })(window);

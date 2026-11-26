@@ -78,8 +78,7 @@ test('operations navigation follows the five confirmed groups and keeps employee
  assert.deepEqual(groups.map(group=>group.label),['计划总览','统计分析','事项管理','项目资料','系统设置']);
  assert.deepEqual(items.filter(item=>item.group==='analysis').map(item=>item.k),['projectPlanStats','completionStats']);
  assert.deepEqual(items.filter(item=>item.group==='collaboration').map(item=>item.k),['coord','completion','meetings']);
- assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料']);
- assert.ok(items.some(item=>item.k==='projectArchiveReview' && item.hidden));
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料','项目计划']);
  assert.deepEqual(items.filter(item=>item.group==='settings').map(item=>item.k),['lineAdm','members','reportingProfessions','weeklyCollaborationSettings']);
  assert.ok(!items.some(item=>['board','boardCom','presPzo','dual','nodes','nodesCom'].includes(item.k)));
 });
@@ -105,9 +104,10 @@ test('president and project chief gain read-only analysis while existing mainten
 });
 
 test('reporter navigation groups project plans under project materials and keeps reporting history reachable',()=>{
- const {api}=harness('pm'),items=plain(api.planningNavItems());
+ const {api,S}=harness('pm');S.profile.project_id='res-one';S.pms=[{user_id:S.uid,project_id:'res-one'}];
+ const items=plain(api.planningNavItems());
  assert.deepEqual(plain(api.planningGroups(items)).map(group=>group.label),['本期填报','项目资料']);
  assert.deepEqual(items.filter(item=>item.group==='form').map(item=>item.k),['form','professionalOverview','history']);
- assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料','项目计划']);
  assert.ok(!items.some(item=>['projectPlanStats','nodes','nodesCom','completionStats','members','lineAdm'].includes(item.k)));
 });

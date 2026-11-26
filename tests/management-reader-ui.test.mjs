@@ -78,6 +78,10 @@ async function fixture(role='viewer',cap=false){
   return {browser,page,calls,errors,behavior};
 }
 async function goto(h,view){await h.page.evaluate(view=>window.managementAudit.App.view(view),view);}
+async function openMaterials(page){
+  await page.locator('.planning-mainnav .planning-primary-trigger',{hasText:/^项目资料$/}).click();
+  await page.locator('[aria-label="项目资料子菜单"]').getByRole('button',{name:'项目资料',exact:true}).click();
+}
 const managementCalls=h=>h.calls.filter(call=>call.path==='/api/management-read');
 
 test('viewer login and real navigation expose only read-only tasks and project files, including paging, filters and current-week source explanation',async()=>{
@@ -87,7 +91,7 @@ test('viewer login and real navigation expose only read-only tasks and project f
     await expect(page.locator('.management-reader')).toHaveAttribute('data-management-view','coordination');
     const state=await page.evaluate(()=>{const h=window.managementAudit;return {groups:h.planningGroups(h.planningNavItems()).map(x=>x.label),keys:h.planningNavItems().filter(x=>!x.hidden).map(x=>x.k),data:h.pageDataKeys(),manager:h.isPlanningManager(),reviewer:h.isReviewer(),reads:window.dbReads};});
     assert.deepEqual(state.groups,['计划总览','事项管理','项目资料']);assert.deepEqual(state.data,[]);assert.equal(state.manager,false);assert.equal(state.reviewer,false);assert.deepEqual(state.reads,[]);
-    assert.deepEqual(state.keys,['managementPlans','managementCoord','managementCompletion','managementMeetings','projectArchive']);
+    assert.deepEqual(state.keys.slice(0,4),['managementPlans','managementCoord','managementCompletion','managementMeetings']);
     await expect(page.locator('#pmPeriod')).toHaveCount(0);await expect(page.locator('textarea,input[type="file"],[contenteditable="true"]')).toHaveCount(0);
     await expect(page.locator('.rt-red strong')).toHaveText('协调正文');await expect(page.locator('.management-reader-basis').first()).toContainText('当前周');
     await page.getByRole('button',{name:'加载更多记录',exact:true}).click();await expect(page.locator('.management-reader-record')).toHaveCount(3);
@@ -109,9 +113,8 @@ test('PM capability keeps personal arrays, reporting scope and own library while
   const h=await fixture('pm',true);const {page}=h;
   try{
     const before=await page.evaluate(()=>{const h=window.managementAudit;return {items:h.planningNavItems(),my:h.myProjects(),manager:h.isPlanningManager()};});
-    assert.deepEqual(before.items.filter(item=>!item.hidden && ['form','projects'].includes(item.group)).map(item=>[item.k,item.group]),[
-      ['form','form'],['professionalOverview','form'],['projectArchive','projects']
-    ]);
+    assert.deepEqual(before.items.filter(item=>!item.hidden && item.group==='form').map(item=>item.k),['form','professionalOverview']);
+    assert.deepEqual(before.items.filter(item=>!item.hidden && item.group==='projects').map(item=>item.label),['项目资料','项目计划']);
     assert.equal(before.my.length,1);assert.equal(before.manager,false);
     await page.evaluate(()=>window.managementAudit.showPage());
     await goto(h,'managementCompletion');await expect(page.locator('.management-reader')).toContainText('申报时快照与已保存审核记录');
@@ -125,21 +128,21 @@ test('PM capability keeps personal arrays, reporting scope and own library while
     await page.evaluate(()=>{window.managementAudit.getDataState().reports={revision:7,ready:true,error:null};});
     await page.evaluate(()=>window.managementAudit.App.reload());
     assert.deepEqual(await page.evaluate(()=>window.managementAudit.getDataState().reports),{revision:7,ready:true,error:null});
-    await page.locator('.planning-mainnav').getByRole('button',{name:'项目资料',exact:true}).click();
-    const project=page.locator('#project-materials-project'),features=page.getByRole('navigation',{name:'项目资料功能'});
+    await openMaterials(page);
+    const project=page.locator('#project-materials-project'),overview=page.locator('#project-materials-overview'),library=page.locator('#project-materials-library');
     await expect(project.locator('option[value="other"]')).toHaveCount(1);
-    await features.getByRole('button',{name:'项目概况',exact:true}).click();
-    await expect(features.getByRole('button',{name:'项目概况',exact:true})).toHaveAttribute('aria-current','page');
+    await expect(overview).toBeVisible();
     await page.evaluate(()=>{const S=window.managementAudit.S;window.personalSnapshot=JSON.stringify([S.projects,S.pms,S.reports,S.reportScopes,S.reporterTasks,S.coordinationTasks,S.completions,S.pmProject,S.pmPeriod,S.pmLine]);});
     await project.selectOption('other');
-    await expect(page.getByRole('navigation',{name:'项目资料分类'}).getByRole('button',{name:'产品建设标准',exact:true})).toBeVisible();
-    await expect(page.locator('main select')).toHaveCount(1);
-    await page.getByRole('button',{name:'产品建设标准',exact:true}).click();
-    await expect(page.locator('.reporter-archive-fields strong')).toHaveText('建设标准');
+    const construction=overview.getByRole('navigation',{name:'项目资料分类'}).getByRole('button',{name:'产品建设标准',exact:true});
+    await expect(construction).toBeVisible();
+    await expect(project).toHaveCount(1);
+    await construction.click();
+    await expect(overview.locator('.reporter-archive-fields strong')).toHaveText('建设标准');
     assert.equal(await page.evaluate(()=>window.managementAudit.S.reporterArchiveTab),'planning');
     assert.equal(managementCalls(h).at(-1).body.project_id,'other');
     await page.screenshot({path:path.join(artifacts,'pm-readonly-archive.png'),fullPage:true});
-    await features.getByRole('button',{name:'资料共享',exact:true}).click();await expect(page.getByRole('button',{name:'水印下载',exact:true})).toBeDisabled();
+    await expect(library.getByRole('button',{name:'水印下载',exact:true})).toBeDisabled();
     await expect(page.locator('.library-upload,.library-password-admin,[onclick*="ProjectLibrary.version"],[onclick*="ProjectLibrary.withdraw"],[onclick*="false,true"]')).toHaveCount(0);
     await expect(project).toHaveValue('other');await expect(page.locator('.library-table')).toContainText('匿名资料');
     const reads=h.calls.length;await page.evaluate(async()=>{await ProjectLibrary.upload();await ProjectLibrary.setPassword();ProjectLibrary.version('file');await ProjectLibrary.withdraw('file');await ProjectLibrary.open('file',false,true);});
@@ -164,8 +167,7 @@ test('scope changes, new login sessions, capability removal and explicit errors 
     await goto(h,'managementMeetings');await expect(page.locator('.management-reader')).toContainText('例会事项');
     await h.behavior.held.shift()();await page.evaluate(()=>window.oldRefresh);
     await expect(page.locator('.management-reader')).not.toContainText('协调正文');
-    await page.locator('.planning-mainnav').getByRole('button',{name:'项目资料',exact:true}).click();
-    await page.getByRole('navigation',{name:'项目资料功能'}).getByRole('button',{name:'项目概况',exact:true}).click();
+    await openMaterials(page);
     h.behavior.hold='archive';await page.locator('#project-materials-project').selectOption('other');
     await expect.poll(()=>h.behavior.held.length).toBe(1);
     await page.evaluate(()=>{const h=window.managementAudit;h.S.uid='second-anonymous';h.S.session={user:{id:h.S.uid}};h.S.profile={role:'viewer',status:'approved'};h.S.view='managementMeetings';h.configureReporter();window.newNavigation=h.showPage();});

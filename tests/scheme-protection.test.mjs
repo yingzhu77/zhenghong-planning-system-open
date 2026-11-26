@@ -169,9 +169,9 @@ test('actual Edge archive navigation reads only key excerpts and the registered 
   const account = f.accounts.find(account => account.id === 'demo-ops'); await page.goto(f.base);
   await page.locator('#email').fill(account.email); await page.locator('#password').fill(account.password);
   await page.getByRole('button', { name: '登录', exact: true }).click(); await expect(page.locator('.planning-mainnav')).toBeVisible();
-  await page.getByRole('button', { name: '项目资料', exact: true }).click();
+  await page.locator('.planning-mainnav .planning-primary-trigger', { hasText: /^项目资料$/ }).click();
+  await page.locator('[aria-label="项目资料子菜单"]').getByRole('button', { name: '项目资料', exact: true }).click();
   await page.locator('#project-materials-project').selectOption(pid);
-  await page.getByRole('navigation', { name: '项目资料功能' }).getByRole('button', { name: '项目概况', exact: true }).click();
   try { await expect(page.locator('.project-knowledge')).toBeVisible(); }
   catch (error) {
     const diagnostic = path.resolve('.local/scheme-protection-20261105/http-edge'); await mkdir(diagnostic, { recursive: true });
