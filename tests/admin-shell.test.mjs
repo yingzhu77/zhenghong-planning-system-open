@@ -78,8 +78,8 @@ test('operations navigation follows the five confirmed groups and keeps employee
  assert.deepEqual(groups.map(group=>group.label),['计划总览','统计分析','事项管理','项目资料','系统设置']);
  assert.deepEqual(items.filter(item=>item.group==='analysis').map(item=>item.k),['projectPlanStats','completionStats']);
  assert.deepEqual(items.filter(item=>item.group==='collaboration').map(item=>item.k),['coord','completion','meetings']);
- assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.k),['master','projectArchive','library']);
- assert.deepEqual(items.filter(item=>item.group==='projects'&&item.hidden).map(item=>item.k),['projectArchiveSearch','projectArchiveReview']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料']);
+ assert.ok(items.some(item=>item.k==='projectArchiveReview' && item.hidden));
  assert.deepEqual(items.filter(item=>item.group==='settings').map(item=>item.k),['lineAdm','members','reportingProfessions','weeklyCollaborationSettings']);
  assert.ok(!items.some(item=>['board','boardCom','presPzo','dual','nodes','nodesCom'].includes(item.k)));
 });
@@ -92,7 +92,7 @@ test('president and project chief gain read-only analysis while existing mainten
   assert.deepEqual(items.filter(item=>item.group==='analysis').map(item=>item.k),['projectPlanStats']);
   assert.ok(!keys.some(key=>['nodes','nodesCom'].includes(key)));
   assert.ok(!items.some(item=>['settings','collaboration'].includes(item.group)));
-  assert.ok(!keys.some(key=>['completionStats','meetings','members','lineAdm','completion','master'].includes(key)));
+  assert.ok(!keys.some(key=>['completionStats','meetings','members','lineAdm','completion'].includes(key)));
   S.milestones=[{id:1,project_id:'res-one',name:'授权住宅节点',plan_date:'2026-10-22',forecast_date:''},
    {id:2,project_id:'res-two',name:'未授权住宅节点',plan_date:'2026-10-22',forecast_date:''}];
   S.nodeStatistics=[{source_key:'milestone:res-one:1',title:'授权住宅节点',plan_due:'2026-10-22',forecast_due:'',completed:false,deviation:null,completion_basis:'none'}];
@@ -107,7 +107,7 @@ test('president and project chief gain read-only analysis while existing mainten
 test('reporter navigation groups project plans under project materials and keeps reporting history reachable',()=>{
  const {api}=harness('pm'),items=plain(api.planningNavItems());
  assert.deepEqual(plain(api.planningGroups(items)).map(group=>group.label),['本期填报','项目资料']);
- assert.deepEqual(items.map(item=>item.k),['form','professionalOverview','history','master','mline','projectArchive','projectArchiveSearch','library']);
- assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目概况','项目计划','项目档案','资料共享']);
+ assert.deepEqual(items.filter(item=>item.group==='form').map(item=>item.k),['form','professionalOverview','history']);
+ assert.deepEqual(items.filter(item=>item.group==='projects'&&!item.hidden).map(item=>item.label),['项目资料']);
  assert.ok(!items.some(item=>['projectPlanStats','nodes','nodesCom','completionStats','members','lineAdm'].includes(item.k)));
 });

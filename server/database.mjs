@@ -619,7 +619,7 @@ export async function executeDatabase(pool, user, request, options = {}) {
     const submitReport = input.table === 'reports' && ['insert','upsert','update'].includes(operation)
       && [].concat(input.values || []).some(row => Object.hasOwn(row,'biz'));
     const result = await client.query(buildQuery(schemeTable || submitReport ? { ...input, columns: '*' } : input));
-    if (['update', 'delete'].includes(operation) && !result.rows.length) throw new HttpError(403, '记录不存在或无权修改');
+    if (['update', 'delete'].includes(operation) && !result.rows.length) throw new HttpError(403, '记录不存在或无权修改', 'no_matching_record');
     if (submitReport) for (const row of result.rows) await completeFromReport(client,user,row);
     const rows = input.table === 'reports' ? result.rows.map(annotateReportProgress)
       : await sanitizeSchemeRows(client, input.table, result.rows, options);

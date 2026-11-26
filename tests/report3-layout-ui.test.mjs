@@ -87,9 +87,8 @@ test('personal reporting renders compact desktop and mobile tables, shared forma
     await expect(page.locator('#pmPeriod')).toHaveCount(1);
     await expect(page.locator('.planning-header').getByRole('button', {name: '打印 / PDF', exact: true})).toBeVisible();
     await expect(page.locator('.planning-header').getByRole('button', {name: '刷新数据', exact: true})).toBeVisible();
-    await page.locator('.planning-mainnav').getByRole('button', {name: '项目资料', exact: true}).click();
-    await expect(page.locator('.planning-mainnav').getByRole('button', {name: '资料共享', exact: true})).toBeVisible();
-    await page.locator('.planning-mainnav').getByRole('button', {name: '项目资料', exact: true}).click();
+    await expect(page.locator('.planning-mainnav').getByRole('button', {name: '项目资料', exact: true})).toBeVisible();
+    await expect(page.locator('.planning-mainnav').getByRole('button', {name: '资料搜索', exact: true})).toHaveCount(0);
     await expect(page.locator('.work>.topbar')).toHaveCount(0);
     await expect(page.locator('[data-shared-rich-toolbar] button')).toHaveCount(0);
     await expect(page.locator('[data-rich-editor-for="bi_pg_0"] .rich-toolbar')).toHaveCount(0);

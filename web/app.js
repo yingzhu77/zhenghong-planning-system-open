@@ -676,7 +676,7 @@
     lineEdits: {},
     /* 「我的条线」页当前项目与条线筛选 */
     mlProject: '', mlLine: '',
-    view: 'form',
+    view: 'form', materials:{project:'',archive:[],read:[],errors:[]},
     /* 汇总口径：res=住宅汇总 / com=商业汇总（由左侧导航决定，见 renderShell） */
     ptype: 'res',
     filters: { project: '', status: '', impact: '' },
@@ -1208,7 +1208,7 @@
         return;
       }
     }
-    S.view = S.profile.role === 'viewer' ? (S.profile.viewer_access==='materials'?'managementArchive':S.profile.viewer_scope==='projects'?'managementPlans':'managementCoord') : S.profile.role === 'pm' ? 'form' : isPzo() && myProjects().some(function(p){return isCom(p.id);}) ? 'presCom' : 'pres';
+    S.view = S.profile.role === 'viewer' ? (S.profile.viewer_access==='materials'?'projectArchive':S.profile.viewer_scope==='projects'?'managementPlans':'managementCoord') : S.profile.role === 'pm' ? 'form' : isPzo() && myProjects().some(function(p){return isCom(p.id);}) ? 'presCom' : 'pres';
     if(S.profile.role==='viewer'){
       await loadPersonnelAdminAccess();
       if(epoch===dataEpoch)return showPage();
@@ -1274,6 +1274,61 @@
   }
   function canReadArchive() { return S.profile?.status==='approved'; }
   function isProjectArchiveView(view) { return ['projectArchive','projectArchiveSearch','projectArchiveReview'].includes(view); }
+  var MATERIAL_TABS={master:'项目概况',projectArchive:'项目档案',library:'资料共享',mline:'项目计划'};
+  var MATERIAL_READ_VIEWS={master:'managementArchive',library:'managementLibrary',mline:'managementProjectPlan'};
+  function materialTab(view) {
+    if(isProjectArchiveView(view))return 'projectArchive';
+    return Object.keys(MATERIAL_READ_VIEWS).find(function(key){return view===key || view===MATERIAL_READ_VIEWS[key];});
+  }
+  function localMaterialProjects() {
+    return S.archiveOnly || S.profile?.role==='viewer' ? [] : myProjects();
+  }
+  function materialProjects() {
+    return Array.from(new Map(localMaterialProjects().concat(S.materials.read,S.materials.archive)
+      .map(function(project){return [project.id,project];})).values());
+  }
+  function materialRoute(tab,pid) {
+    if(tab==='projectArchive')return S.materials.archive.some(function(p){return p.id===pid;})?'projectArchive':null;
+    if(localMaterialProjects().some(function(p){return p.id===pid;}))return tab;
+    if(tab==='mline' && S.profile?.viewer_access==='materials')return null;
+    return S.materials.read.some(function(p){return p.id===pid;})?MATERIAL_READ_VIEWS[tab]:null;
+  }
+  async function loadMaterialProjects(epoch,navigation) {
+    var archive=canReadArchive() && reporterRequest('/api/project-archive/projects');
+    var management=!S.archiveOnly && canReadManagement() && reporterRequest('/api/management-read',{view:'projects'});
+    var results=await Promise.all([archive,management]);
+    if(epoch!==dataEpoch || navigation!==pageNavigation)return false;
+    S.materials.archive=Array.isArray(results[0]?.data)?results[0].data:[];
+    S.materials.read=Array.isArray(results[1]?.data?.projects)?results[1].data.projects:[];
+    S.materials.errors=results.filter(function(r){return r?.error;}).map(function(r){return r.error.message;});
+    return true;
+  }
+  function resolveMaterialsView() {
+    var state=S.materials, tab=materialTab(S.view), target=S.view==='projectArchive' && S.archiveTarget;
+    if(target?.project)state.project=target.project;
+    var projects=materialProjects();
+    if(!target?.project && !projects.some(function(p){return p.id===state.project;})){
+      state.project=projects.find(function(p){return p.id===S.pmProject;})?.id || projects[0]?.id || '';
+    }
+    if(!isProjectArchiveView(S.view) || S.view==='projectArchive' && !target?.project){
+      var route=materialRoute(tab,state.project);
+      S.view=route || Object.keys(MATERIAL_TABS).map(function(key){return materialRoute(key,state.project);}).find(Boolean) || 'projectArchive';
+    }
+    if(S.view==='projectArchive')S.archiveTarget={project:state.project,item:target?.item || ''};
+    if(S.view==='library')S.libraryProject=state.project;
+  }
+  function viewProjectMaterials(body) {
+    var state=S.materials, pid=state.project, active=materialTab(S.view), projects=materialProjects();
+    return '<section class="card project-materials"><div class="project-materials-heading"><h2>项目资料</h2>'
+      +(projects.length?'<div class="project-materials-field"><label for="project-materials-project">项目</label><select id="project-materials-project" onchange="App.materialProject(this.value)">'
+        +(!projects.some(function(p){return p.id===pid;})?'<option value="">选择项目</option>':'')
+        +projects.map(function(p){return '<option value="'+esc(p.id)+'"'+(p.id===pid?' selected':'')+'>'+esc(p.name)+'</option>';}).join('')+'</select></div>':'')
+      +'</div><nav class="project-materials-tabs no-print" aria-label="项目资料功能">'
+      +Object.keys(MATERIAL_TABS).filter(function(tab){return tab===active || materialRoute(tab,pid);}).map(function(tab){
+        return '<button type="button" aria-current="'+(tab===active?'page':'false')+'" onclick="App.materialTab(\''+tab+'\')">'+MATERIAL_TABS[tab]+'</button>';
+      }).join('')+'</nav>'
+      +state.errors.map(function(error){return '<p class="notice err" role="alert">'+esc(error)+'</p>';}).join('')+'</section>'+body;
+  }
   function projectArchiveHref(project, item) {
     var query=new URLSearchParams();
     if(project)query.set('project',project);
@@ -1462,11 +1517,12 @@
       baselineState:function(){return dataState.milestones || {};},render:function(){renderShell(true);},flush:snapDraft});
     if(window.ManagementReader)window.ManagementReader.configure({S:S,esc:esc,richItem:richItem,request:reporterRequest,
       render:function(){renderShell(true);},toast:toast,canRead:canReadManagement,
-      archiveHelpers:{esc:esc,richItem:richItem,sd:sd,dayDiff:dayDiff,lightOf:lightOf,devTxt:devTxt}});
+      archiveHelpers:{esc:esc,richItem:richItem,sd:sd,dayDiff:dayDiff,lightOf:lightOf,devTxt:devTxt},projectPlan:viewProjectPlan});
     if(window.ProjectLibrary)window.ProjectLibrary.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},toast:toast,
       readOnly:function(){return S.view==='managementLibrary' || S.profile && S.profile.role==='viewer';},
       projectId:function(){return S.view==='managementLibrary' && canReadManagement() && window.ManagementReader ? window.ManagementReader.projectId('managementLibrary') : S.view==='library' ? S.libraryProject : null;}});
     if(window.ProjectArchive)window.ProjectArchive.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},
+      projects:function(){return S.materials.archive;},
       open:App.openArchiveProject,href:projectArchiveHref});
     if(window.MonthlyPlans)window.MonthlyPlans.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},toast:toast,canUseResidentialLine:canReportResidentialLine,
       canUseBusinessLine:canReportBizLine,
@@ -1700,7 +1756,7 @@
     planningAITransactions.clear();S.planningAIEntries=[];
     if(window.ManagementReader)window.ManagementReader.reset();
     if(window.ProjectArchive)window.ProjectArchive.reset();
-    S.archiveTarget=null;S.archiveOnly=false;
+    S.archiveTarget=null;S.archiveOnly=false;S.materials={project:'',archive:[],read:[],errors:[]};
     if(window.ZHAdminArchive && window.ZHAdminArchive.reset)window.ZHAdminArchive.reset();
     dataEpoch++; pageNavigation++; dataState = {};
     Object.keys(dataSources).forEach(function (key) { S[key] = []; });
@@ -1723,7 +1779,7 @@
       current = navs.filter(function (item) { return item.k === 'board'; })[0] || navs[0];
       S.view = current.k;
     }
-    if(isProjectArchiveView(S.view))return [];
+    if(isProjectArchiveView(S.view))return S.archiveOnly || S.profile.role==='viewer'?[]:['projects','pms'];
     if(S.profile.role==='viewer')return current?.v==='projectPersonnel'?['projectPersonnel']:[];
     if(isManagementReadView(S.view))return [];
     var common = ['projects','reportScopes'];
@@ -1867,11 +1923,20 @@
     return loadData(pageDataKeys());
   }
   async function showPage(prepare, force, transition) {
-    var navigation = ++pageNavigation, epoch = dataEpoch, archiveView=isProjectArchiveView(S.view);
+    var navigation = ++pageNavigation, epoch = dataEpoch, materials=materialTab(S.view);
+    if(materials){
+      if(S.profile.role!=='viewer' && !S.archiveOnly){
+        if(force)invalidateData(Object.keys(dataState));
+        await loadData(['projects','pms']);
+      }
+      if(epoch!==dataEpoch || navigation!==pageNavigation || !await loadMaterialProjects(epoch,navigation))return;
+      resolveMaterialsView();
+    }
+    var archiveView=isProjectArchiveView(S.view);
     try {
-      await Promise.all([loadPageData(force),
+      await Promise.all([loadPageData(force && !materials),
         !archiveView && S.profile && S.profile.role!=='viewer' && window.PlanningBoot?.ensureEditor ? window.PlanningBoot.ensureEditor() : Promise.resolve(),
-        S.profile && (S.profile.role === 'pm' && !archiveView || S.view === 'meetings' || S.view === 'master' || S.view === 'detail' && S.detailTab === 'data') && window.PlanningBoot && window.PlanningBoot.ensureReporter
+        S.profile && (S.profile.role === 'pm' && !archiveView || S.view === 'meetings' || S.view === 'mline' || S.view === 'master' || S.view === 'detail' && S.detailTab === 'data') && window.PlanningBoot && window.PlanningBoot.ensureReporter
         ? window.PlanningBoot.ensureReporter(S.view === 'master' || S.view === 'detail' && S.detailTab === 'data' ? 'master' : S.view)
         : window.PlanningBoot && window.PlanningBoot.ensureReporter && S.view==='detail' && (!S.detailTab || ['report','history'].indexOf(S.detailTab)>=0)
           ? window.PlanningBoot.ensureReporter('history') : Promise.resolve(),
@@ -1901,7 +1966,7 @@
     if (navigation !== pageNavigation || epoch !== dataEpoch || !S.profile) return;
     configureReporter();
     if(isProjectArchiveView(S.view) && window.ProjectArchive)await window.ProjectArchive.load(false);
-    if(isManagementReadView(S.view) && window.ManagementReader)await window.ManagementReader.load(S.view,{force:!!force});
+    if(isManagementReadView(S.view) && window.ManagementReader)await window.ManagementReader.load(S.view,{force:!!force || !!materials,project:materials?S.materials.project:undefined});
     if(S.view==='completionStats' && window.CompletionStatistics)await window.CompletionStatistics.load();
     if(S.view==='projectPlanStats' && window.ProjectPlanStatistics)await window.ProjectPlanStatistics.load();
     if(S.view==='adminPlans' && window.AdminPlans){var adminSeed=S.adminPlanSeed;S.adminPlanSeed=null;await window.AdminPlans.load(adminSeed,!!force);}
@@ -2942,7 +3007,7 @@
       + '<th style="width:16%">本周预计 / 偏差 / 事项</th><th style="width:8%">状态</th><th style="width:14%">经营双维 / 开业</th><th style="width:8%">本期</th><th></th></tr></thead>'
       + '<tbody>' + rows + '</tbody></table></div></div>'
       + '<div class="card" style="padding:14px 20px"><div class="muted">下面是本项目（<b>' + esc(projName(S.pmProject)) + '</b>）的节点基线：计划日期是<b>引导值</b>，'
-      + '此处只读查看，节点申报请到「项目资料 → 项目计划」。切换项目即可查看其他项目基线。</div><button class="btn ghost sm" onclick="App.view(\'mline\')">前往项目计划</button></div>'
+      + '此处只读查看，节点申报请到「项目资料 → 项目计划」。切换项目即可查看其他项目基线。</div><button class="btn ghost sm" data-project="'+esc(S.pmProject)+'" onclick="App.view(\'mline\',null,this.dataset.project)">前往项目计划</button></div>'
       + baseCard(S.pmProject, true)
       + '<div class="card"><h3>说明</h3><div class="muted">基线只用于「提醒该想什么」。计划本身可以调整，但每一次调整都应当在周报里说明原因——这才是训练。</div></div>';
   }
@@ -4381,9 +4446,9 @@
           }).join('') + '</div></section>';
       }).join('') + '</div></section>';
   }
-  function viewMyLine() {
+  function viewMyLine(projectId) {
     var disc = myDisc(), projects = myProjects();
-    var projectFilter = S.filters.mlineP || '', mode = S.filters.mlineSort === 'plan' ? 'plan' : 'due';
+    var projectFilter = projectId || S.filters.mlineP || '', mode = S.filters.mlineSort === 'plan' ? 'plan' : 'due';
     if (projectFilter && !projects.some(function (p) { return p.id === projectFilter; })) projectFilter = '';
     var list = lineMilestones().filter(function (m) { return !projectFilter || m.project_id === projectFilter; }).sort(reporterNodeCompare(mode));
     var b = lineBuckets(list), byProject = {};
@@ -4399,8 +4464,8 @@
       + '<span class="hint" style="margin:0">'
       + (disc ? '只看本专业的节点' : '未设置专业条线，按项目经理视角显示我负责项目的全部节点')
       + '　|　参与项目 ' + visibleProjects.length + ' 个　|　节点 ' + list.length + ' 条</span></div>'
-      + '<div class="reporter-line-filters no-print"><div><label for="reporter-line-project">筛选项目</label>'
-      + '<select id="reporter-line-project" onchange="App.mlineFilter(\'mlineP\',this.value)">' + options() + '</select></div>'
+      + '<div class="reporter-line-filters no-print">'+(projectId?'':'<div><label for="reporter-line-project">筛选项目</label>'
+      + '<select id="reporter-line-project" onchange="App.mlineFilter(\'mlineP\',this.value)">' + options() + '</select></div>')
       + '<div><label for="reporter-line-sort">项目内节点排序</label><select id="reporter-line-sort" onchange="App.mlineFilter(\'mlineSort\',this.value)">'
       + '<option value="due"' + (mode === 'due' ? ' selected' : '') + '>到期时间：预计优先，未填用计划</option>'
       + '<option value="plan"' + (mode === 'plan' ? ' selected' : '') + '>计划完成时间</option></select></div></div>'
@@ -4437,6 +4502,21 @@
       + (tables || '<div class="empty">当前筛选范围没有节点，请核对项目筛选与节点归属。</div>')
       + '</div>'
       + '</div>';
+  }
+
+  function viewProjectPlan(rows,editable) {
+    var columns=['节点','专业 / 模块','层级','计划完成日期','预计完成日期','状态','验收标准','进展说明'];
+    if(editable)columns.push('操作');
+    return '<section class="card project-plan"><div class="cardhd"><h3>项目全景计划</h3><span class="muted">'+rows.length+' 项节点</span></div>'
+      +(rows.length?'<div class="tablewrap"><table><thead><tr>'+columns.map(function(label){return '<th scope="col">'+label+'</th>';}).join('')+'</tr></thead><tbody>'
+        +rows.map(function(m){
+          return '<tr><td>'+richItem(m,'name')+(m.is_key?' <span class="chip key">关键</span>':'')+'</td>'
+            +'<td>'+esc(m.biz_line || m.discipline || m.line || '—')+'</td><td>'+esc(m.level || '—')+'</td>'
+            +'<td>'+esc(sd(m.plan_date))+'</td><td>'+esc(sd(m.forecast_date))+'</td>'
+            +'<td>'+deviationStatus(m.done?null:dayDiff(m.forecast_date,m.plan_date),m.done)+'</td>'
+            +'<td>'+esc(m.standard || '—')+'</td><td>'+richItem(m,'note','—')+'</td>'
+            +(editable?'<td><button type="button" class="btn ghost sm" data-node-id="'+esc(m.id)+'" onclick="App.editProjectNode(this.dataset.nodeId)">编辑节点</button></td>':'')+'</tr>';
+        }).join('')+'</tbody></table></div>':'<p class="empty">当前项目暂无计划节点。</p>')+'</section>';
   }
 
   /* ============ 运营端：节点归属维护（条线视图的地基） ============ */
@@ -4515,7 +4595,7 @@
   function captureAdminArchive() {
     if(window.ZHAdminArchive && window.ZHAdminArchive.capture)window.ZHAdminArchive.capture();
   }
-  function adminArchiveContext(pid,projects) {
+  function adminArchiveContext(pid,projects,embedded) {
     var uid=S.uid,session=S.session,epoch=dataEpoch;
     function current(){return uid===S.uid && session===S.session && epoch===dataEpoch;}
     function authorized(target){
@@ -4539,7 +4619,7 @@
       if(!ok)toast('资料已保存，列表读取失败；当前已保存内容保留，可稍后刷新。','warn');
       return saved;
     }
-    return {identity:String(uid)+'|'+epoch,projects:projects,pid:pid,tab:S.reporterArchiveTab,editable:canEditMaster(),
+    return {identity:String(uid)+'|'+epoch,projects:projects,pid:pid,tab:S.reporterArchiveTab,editable:canEditMaster() && (!embedded || S.profile.role==='ops'),embedded:embedded,
       catalogs:projects.map(function(p){return {project_id:p.id,name:p.name,catalog:masterFields(p.id).scheme_catalog};}),
       fields:masterFields(pid),phases:phasesOf(pid),drawings:drawingsOf(pid),milestones:msOf(pid),
       helpers:{esc:esc,richItem:richItem,sd:sd,dayDiff:dayDiff,lightOf:lightOf,devTxt:devTxt},
@@ -4580,19 +4660,14 @@
     };
   }
   function viewProjectLibrary() {
-    var list=detailProjects(),pid=S.libraryProject;
-    if(!list.some(function(p){return p.id===pid;}))pid=list[0] && list[0].id;
-    S.libraryProject=pid;
-    if(!pid)return '<div class="card empty">没有可访问的项目。</div>';
-    return '<section class="card"><div class="cardhd"><label for="library-project">项目资料共享</label><select id="library-project" onchange="App.libraryProject(this.value)">'+list.map(function(p){return '<option value="'+esc(p.id)+'"'+(p.id===pid?' selected':'')+'>'+esc(p.name)+'</option>';}).join('')+'</select></div></section>'
-      +(window.ProjectLibrary?window.ProjectLibrary.html(pid):'<div class="card empty">正在加载资料共享…</div>');
+    return window.ProjectLibrary?window.ProjectLibrary.html(S.materials.project):'<div class="card empty">正在加载资料共享…</div>';
   }
-  function viewMaster(fixedPid) {
+  function viewMaster(fixedPid,embedded) {
     if (S.profile && S.profile.role === 'pm' && window.ZHReporterArchive) {
       var reporterProjects = myProjects(), reporterPid = fixedPid || S.masterPid || S.pmProject;
       if (!reporterProjects.some(function (p) {return p.id === reporterPid;})) reporterPid = reporterProjects[0] && reporterProjects[0].id;
       S.masterPid = reporterPid;
-      return window.ZHReporterArchive.render({projects:reporterProjects,pid:reporterPid,tab:S.reporterArchiveTab,
+      return window.ZHReporterArchive.render({projects:reporterProjects,pid:reporterPid,tab:S.reporterArchiveTab,embedded:embedded,
         identity:String(S.uid || '')+'|'+dataEpoch,
         catalogs:reporterProjects.map(function(p){return {project_id:p.id,name:p.name,catalog:masterFields(p.id).scheme_catalog};}),
         fields:masterFields(reporterPid),phases:phasesOf(reporterPid),drawings:drawingsOf(reporterPid),milestones:msOf(reporterPid),
@@ -4604,8 +4679,8 @@
     var pid = (chosenPid && list.filter(function (p) { return p.id === chosenPid; }).length) ? chosenPid : list[0].id;
     S.masterPid = pid;
     var canEdit = canEditMaster();
-    if(isPlanningManager() && window.ZHAdminArchive)return window.ZHAdminArchive.render(adminArchiveContext(pid,list));
-    if(window.ZHReporterArchive && window.ZHProjectKnowledge && window.ZHProjectKnowledge.valid(masterFields(pid).scheme_catalog))return window.ZHReporterArchive.render(adminArchiveContext(pid,list));
+    if(isPlanningManager() && window.ZHAdminArchive)return window.ZHAdminArchive.render(adminArchiveContext(pid,list,embedded));
+    if(window.ZHReporterArchive && (embedded || window.ZHProjectKnowledge && window.ZHProjectKnowledge.valid(masterFields(pid).scheme_catalog)))return window.ZHReporterArchive.render(adminArchiveContext(pid,list,embedded));
     var mf = masterFields(pid), ph = phasesOf(pid), ps = phaseSum(pid);
 
     var pjSel = '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
@@ -5141,7 +5216,7 @@
 
   function planningNavItems() {
     var role=S.profile.role, items, archiveItems=canReadArchive() ? [
-      {k:'projectArchive',v:'projectArchive',label:'项目档案',group:'projects'},
+      {k:'projectArchive',v:'projectArchive',label:'项目资料',group:'projects'},
       {k:'projectArchiveSearch',v:'projectArchiveSearch',label:'资料搜索',group:'projects',hidden:true}
     ] : [];
     if(role==='ops' && canReadArchive())archiveItems.push({k:'projectArchiveReview',v:'projectArchiveReview',label:'归属待核',group:'projects',hidden:true});
@@ -5160,16 +5235,14 @@
     else if(role==='president') items=[
       {k:'pres',v:'pres',pt:'res',label:'住宅计划总览',group:'overview'},
       {k:'presCom',v:'presCom',pt:'com',label:'商业计划总览',group:'overview'}];
-    else if(isReviewer()) items=opsNav().filter(function(item){return ['board','boardCom','presPzo','dual','nodes','nodesCom'].indexOf(item.k)<0;}).map(function(item){
+    else if(isReviewer()) items=opsNav().filter(function(item){return ['board','boardCom','presPzo','dual','nodes','nodesCom','master'].indexOf(item.k)<0;}).map(function(item){
       var groups={pres:'overview',presCom:'overview',coord:'collaboration',completion:'collaboration',completionStats:'analysis',meetings:'collaboration',master:'projects',lineAdm:'settings',members:'settings'};
       var labels={pres:'住宅计划总览',presCom:'商业计划总览',master:'项目概况',members:'成员与权限',lineAdm:'节点归属设置',coord:'协调需求',completion:'完成与延期审核',meetings:'会议管理'};
       return Object.assign({},item,{group:groups[item.k],label:labels[item.k] || item.label});
     });
     else items=[{k:'form',v:'form',label:'本期填报',group:'form'},
       {k:'professionalOverview',v:'professionalOverview',label:'本期专业汇总',group:'form'},
-      {k:'history',v:'history',label:'历史记录',group:'form',hidden:true},
-      {k:'master',v:'master',label:'项目概况',group:'projects'},
-      {k:'mline',v:'mline',label:'项目计划',group:'projects'}];
+      {k:'history',v:'history',label:'历史记录',group:'form',hidden:true}];
     if(isPlanningManager()){
       var analysisIndex=items.findIndex(function(item){return item.group==='analysis';});
       items.splice(analysisIndex<0?items.length:analysisIndex,0,{k:'projectPlanStats',v:'projectPlanStats',label:'项目计划统计',title:'项目计划统计',group:'analysis'});
@@ -5179,7 +5252,9 @@
       items.push({k:'reportingProfessions',v:'reportingProfessions',label:'汇报专业设置',group:'settings'});
       items.push({k:'weeklyCollaborationSettings',v:'weeklyCollaborationSettings',label:'周报协同设置',group:'settings'});
     }
-    items=items.concat(archiveItems,{k:'library',v:'library',label:'资料共享',group:'projects'});
+    items=items.concat(archiveItems,Object.keys(MATERIAL_READ_VIEWS).map(function(tab){
+      return {k:tab,v:tab,label:MATERIAL_TABS[tab],group:'projects',hidden:true};
+    }));
     if(role==='pm' && canReadManagement())items=items.concat(managementNavItems());
     return items;
   }
@@ -5189,8 +5264,10 @@
     {k:'managementCoord',v:'managementCoord',label:'协调需求（只读）',group:'collaboration'},
     {k:'managementCompletion',v:'managementCompletion',label:'完成与延期记录',group:'collaboration'},
     {k:'managementMeetings',v:'managementMeetings',label:'会议事项（只读）',group:'collaboration'},
-    {k:'managementArchive',v:'managementArchive',label:'项目概况（只读）',group:'projects'},
-    {k:'managementLibrary',v:'managementLibrary',label:'资料共享（只读）',group:'projects'}].filter(function(item){return !(S.profile.role==='viewer' && S.profile.viewer_access==='materials') || item.group==='projects';}); }
+    {k:'managementArchive',v:'managementArchive',label:'项目概况',group:'projects',hidden:true},
+    {k:'managementLibrary',v:'managementLibrary',label:'资料共享',group:'projects',hidden:true},
+    {k:'managementProjectPlan',v:'managementProjectPlan',label:'项目计划',group:'projects',hidden:true}
+  ].filter(function(item){return S.profile.viewer_access!=='materials' || item.group==='projects' && item.k!=='managementProjectPlan';}); }
   function isManagementReadView(view) { return canReadManagement() && managementNavItems().some(function(item){return item.k===view;}); }
   function isPlanningManager() { return isReviewer() || isPzo(); }
   function planningGroups(items) {
@@ -5266,12 +5343,15 @@
     var group=current?current.group:(rev?'overview':'projects');
     var groupInfo=groups.filter(function(t){return t.key===group;})[0] || groups[0];
     S.ptype=current && current.pt || (S.view==='detail' && isCom(S.detailPid)?'com':'res');
-    var body='', view=current && current.v, managementRead=isManagementReadView(S.view), archiveRead=isProjectArchiveView(S.view);
+    var body='', view=current && current.v, managementRead=isManagementReadView(S.view), archiveRead=isProjectArchiveView(S.view), materials=materialTab(S.view);
     if(view==='weeklyCollaborationSettings')body='<div data-weekly-collaboration></div>';
     else if(view==='projectPersonnel')body=viewMembers(true);
     else if(archiveRead)body=window.ProjectArchive?window.ProjectArchive.html():'<div class="card empty">正在加载项目档案…</div>';
     else if(S.profile.role==='viewer' && !managementRead)body='<div class="card empty">没有管理查看权限，请联系管理员。</div>';
     else if(managementRead)body=window.ManagementReader?window.ManagementReader.html(S.view):'<div class="card empty">正在加载只读资料…</div>';
+    else if(view==='master')body=viewMaster(S.materials.project,true);
+    else if(view==='library')body=viewProjectLibrary();
+    else if(view==='mline')body=S.profile.role==='pm'?viewMyLine(S.materials.project):viewProjectPlan(msOf(S.materials.project),S.profile.role==='ops');
     else if(S.view==='detail')body=viewProjectDetail();
     else if(view==='presPzo')body=viewPresPzo();
     else if(rev){
@@ -5283,24 +5363,24 @@
       else if(view==='completionStats')body=window.CompletionStatistics?window.CompletionStatistics.pageHtml():'<div class="card empty">正在加载员工统计…</div>';
       else if(view==='projectPlanStats')body=window.ProjectPlanStatistics?window.ProjectPlanStatistics.pageHtml():'<div class="card empty">正在加载项目计划统计…</div>';
       else if(view==='reportingProfessions')body=viewReportingProfessions();
-      else if(view==='lineAdm')body=viewLineAdmin();else if(view==='library')body=viewProjectLibrary();else if(view==='master')body=viewMaster();else body=viewMembers();
+      else if(view==='lineAdm')body=viewLineAdmin();else body=viewMembers();
     }else{
       if(view==='history')body=viewPMHistory()+(window.CompletionReview?window.CompletionReview.renderQueue({project_id:S.pmProject}):'');
       else if(view==='professionalOverview')body=viewProfessionalOverview();
-      else if(view==='mline')body=viewMyLine();else if(view==='library')body=viewProjectLibrary();else if(view==='master')body=viewMaster();else body=viewReporterForm();
+      else body=viewReporterForm();
     }
+    if(materials)body=viewProjectMaterials(body);
     if(S.loadErrors && S.loadErrors.length)body='<div class="notice err">部分数据加载失败：'+esc(S.loadErrors.join('；'))+'。请刷新数据重试。</div>'+body;
     var title=S.view==='detail'?'项目详情':S.view==='form'?'本期填报':current && (current.title || (VIEW_TITLE[current.v] || [current.label])[0]) || groupInfo.label;
     var primary=groups.map(function(t){var children=navs.filter(function(item){return item.group===t.key && !item.hidden;});
-      var selected=t.key===group && S.view!=='projectArchiveSearch';
+      var selected=t.key===group;
       return '<div class="planning-nav-group"><button type="button" class="planning-primary-trigger '+(selected?'on':'')+'" aria-current="'+(selected?'page':'false')+'"'+(children.length>1?' aria-haspopup="true" aria-expanded="false"':'')+' onclick="App.navGroup(this,\''+t.key+'\','+children.length+')">'+t.label+'</button>'
         +(children.length>1?'<div class="planning-dropdown" aria-label="'+t.label+'子菜单">'+children.map(function(item){return '<button type="button" class="'+(S.view===item.k?'on':'')+'" onclick="App.view(\''+item.k+'\')">'+item.label+'</button>';}).join('')+'</div>':'')+'</div>';}).join('');
-    if(canReadArchive())primary+='<button type="button" aria-current="'+(S.view==='projectArchiveSearch'?'page':'false')+'" onclick="App.view(\'projectArchiveSearch\')">资料搜索</button>';
     var secondary='';
     var context=S.view==='form'?'':S.view==='detail'?esc(projName(S.detailPid)):rev?esc(currentPeriod()):esc(reportScopeName(S.pmProject));
     var detailOptions=detailProjects();
-    var right=(rev&&!archiveRead?(isManagerOverview()?overviewFilterHtml(S.ptype==='com'):'<select class="planning-project-jump" aria-label="打开项目详情" onchange="if(this.value)App.openProjectDetail(this.value)"><option value="">查看项目详情</option>'+detailOptions.map(function(p){return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';}).join('')+'</select>'):'')
-       +(!rev && !managementRead && !archiveRead && S.view!=='detail' && S.view!=='professionalOverview'?'<div class="tb-field"><label for="pmPeriod">报告周期</label><select id="pmPeriod" onchange="App.period(this.value)">'+periodOptionsHtml()+'</select></div>':'')
+    var right=(rev&&!materials?(isManagerOverview()?overviewFilterHtml(S.ptype==='com'):'<select class="planning-project-jump" aria-label="打开项目详情" onchange="if(this.value)App.openProjectDetail(this.value)"><option value="">查看项目详情</option>'+detailOptions.map(function(p){return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';}).join('')+'</select>'):'')
+       +(!rev && !managementRead && !materials && S.view!=='detail' && S.view!=='professionalOverview'?'<div class="tb-field"><label for="pmPeriod">报告周期</label><select id="pmPeriod" onchange="App.period(this.value)">'+periodOptionsHtml()+'</select></div>':'')
       +(isManagerOverview()?'<button type="button" class="btn primary sm" onclick="App.startMeeting()">开启会议投影</button>':'')
       +'<button class="btn ghost sm" onclick="App.printPage()">打印 / PDF</button><button class="btn ghost sm" onclick="App.reload()">刷新数据</button>';
     markPMRenderedScope();
@@ -5390,9 +5470,10 @@
     },
     section: async function(group) {
       if (attachmentBusy()) return;
+      if(group==='projects')return App.view('projectArchive',{project:'',item:''});
       var items=planningNavItems().filter(function(item){return item.group===group;});
       if(!items.length)return;
-      var preferred=group==='overview'?'pres':group==='projects' && !isReviewer()?'master':null;
+      var preferred=group==='overview'?'pres':null;
       var target=items.filter(function(item){return item.k===preferred;})[0] || items[0];
       await App.view(target.k);
     },
@@ -5460,8 +5541,18 @@
     },
     grow: function (t) { growOne(t); if(t && /^bi_(pg|blocker)_/.test(t.id || '') && window.MonthlyPlans)window.MonthlyPlans.refreshCore(); },
     libraryProject: function (pid) {
-      if(!detailProjects().some(function(p){return p.id===pid;}))return;
-      S.libraryProject=pid;renderShell(true);
+      return App.materialProject(pid);
+    },
+    materialProject: function(pid) {
+      if(!materialTab(S.view) || !materialProjects().some(function(p){return p.id===pid;}))return;
+      var preferred=materialRoute(materialTab(S.view),pid);
+      var route=preferred || Object.keys(MATERIAL_TABS).map(function(tab){return materialRoute(tab,pid);}).find(Boolean);
+      if(route)return App.view(route,{project:'',item:''},pid);
+    },
+    materialTab: function(tab) {
+      if(!Object.hasOwn(MATERIAL_TABS,tab))return;
+      var route=materialRoute(tab,S.materials.project);
+      if(route)return App.view(route,{project:'',item:''});
     },
     openArchiveProject: function (project, item) {
       return App.view('projectArchive',{project:project || '',item:project && item || ''});
@@ -5483,11 +5574,12 @@
       S.adminPlanSeed={type:commercial?'com':'res',mode:'excel',project_id:selected && selected.id || '',month:(window.PlanningWindows && window.PlanningWindows.periodStart(overviewPeriod()) || '').slice(0,7)};
       return App.view('adminPlans');
     },
-    view: async function (v, archiveTarget) {
+    view: async function (v, archiveTarget, materialProject) {
       if (attachmentBusy()) return;
       if((isProjectArchiveView(v) || S.archiveOnly || S.profile?.role==='viewer') && (!S.profile || !planningNavItems().some(function(item){return item.k===v;})))return;
       function updateView(target) {
         if(target==='projectArchive' && archiveTarget)S.archiveTarget=archiveTarget;
+        if(materialProject)S.materials.project=materialProject;
         S.view=target;
       }
       if (S.view === 'mline' && App.mlineCapture) App.mlineCapture();
@@ -5555,14 +5647,19 @@
 
     reload: async function () {
       if (attachmentBusy()) return;
-      if(isProjectArchiveView(S.view))return showPage(false,true);
+      if(materialTab(S.view)){
+        if(S.view==='mline' && S.profile.role==='pm')App.mlineCapture();
+        captureAdminArchive();
+        await showPage(false,true);
+        if((S.view==='library' || S.view==='managementLibrary') && window.ProjectLibrary)await window.ProjectLibrary.reload();
+        return;
+      }
       if(S.profile?.role==='viewer' && S.profile.viewer_access==='materials'){
         var epoch=dataEpoch;
         await loadPersonnelAdminAccess();
         if(epoch!==dataEpoch)return;
       }
-      if(isManagementReadView(S.view)){await showPage(false,true);if(S.view==='managementLibrary' && window.ProjectLibrary)await window.ProjectLibrary.reload();return;}
-      if(S.view==='library' && window.ProjectLibrary){await window.ProjectLibrary.reload();return;}
+      if(isManagementReadView(S.view))return showPage(false,true);
       if (S.profile && S.profile.role === 'pm') {
         if(S.view==='mline' && App.mlineCapture)App.mlineCapture();
         if(!await changePMScope(function(){},true,true))return;
@@ -6212,8 +6309,59 @@
     },
 
     /* ===== 项目主数据 ===== */
-    masterPick: function (pid) { captureAdminArchive();S.masterPid = pid;if(masterFields(pid).scheme_catalog)S.reporterArchiveTab='knowledge';renderShell(true); },
-    reporterArchiveTab: function (tab) { captureAdminArchive();S.reporterArchiveTab = tab; renderShell(true); },
+    masterPick: function (pid) { if(materialTab(S.view))return App.materialProject(pid);captureAdminArchive();S.masterPid = pid;if(masterFields(pid).scheme_catalog)S.reporterArchiveTab='knowledge';renderShell(true); },
+    reporterArchiveTab: function (tab) { if(S.view==='managementArchive')return window.ManagementReader?.archiveTab(tab);captureAdminArchive();S.reporterArchiveTab = tab; renderShell(true); },
+
+    editProjectNode: function(id) {
+      var pid=S.materials.project, navigation=pageNavigation, sameIdentity=milestoneSaveIdentity();
+      function current(){return sameIdentity() && navigation===pageNavigation && S.view==='mline' && S.profile?.role==='ops' && S.materials.project===pid;}
+      var node=msOf(pid).find(function(row){return String(row.id)===String(id);});
+      if(!current() || !node || !localMaterialProjects().some(function(p){return p.id===pid;}))return;
+      var fields=[
+        {key:'name',label:'节点名称',type:'text'},
+        {key:'plan_date',label:'计划完成日期',type:'date'},
+        {key:'forecast_date',label:'预计完成日期',type:'date'},
+        {key:'standard',label:'验收标准',type:'text'}
+      ];
+      function inputValue(field){return field.type==='date'?String(node[field.key] || '').slice(0,10):node[field.key] || '';}
+      renderModal('编辑项目计划节点','<form class="project-node-form">'+fields.map(function(field){
+        return '<label>'+field.label+'<input name="'+field.key+'" type="'+field.type+'" value="'+esc(inputValue(field))+'"'+(field.key==='name'?' required':'')+'></label>';
+      }).join('')+'<p id="fp_msg" role="status"></p><div><button type="submit" class="btn primary">保存节点</button></div></form>',function(wrap){
+        var form=wrap.querySelector('form'),submit=form.querySelector('button[type="submit"]');
+        form.elements.name.focus();
+        form.addEventListener('submit',async function(event){
+          event.preventDefault();
+          if(submit.disabled || !current())return;
+          if(!form.elements.name.value.trim())return modalMsg(wrap,'请填写节点名称。','err');
+          var patch={},query=db.from('milestones');
+          fields.forEach(function(field){
+            var value=form.elements[field.key].value;
+            if(value!==inputValue(field))patch[field.key]=value.trim() || null;
+          });
+          if(!Object.keys(patch).length)return modalMsg(wrap,'没有改动需要保存。');
+          query=query.update(patch).eq('id',node.id).eq('project_id',pid);
+          fields.forEach(function(field){
+            if(Object.hasOwn(patch,field.key))query=query.eq(field.key,field.type==='date'?inputValue(field) || null:node[field.key] ?? null);
+          });
+          submit.disabled=true;
+          try {
+            var result=await query.select();
+            if(!sameIdentity())return;
+            if(result.error?.code==='no_matching_record' || !result.error && !result.data?.length){
+              throw new Error('节点已更新或已超出当前权限。请刷新后核对再保存。');
+            }
+            if(result.error)throw new Error(result.error.message || '保存失败，请重试。');
+            var saved=result.data[0];
+            S.milestones=S.milestones.map(function(row){return String(row.id)===String(saved.id)?saved:row;});
+            attachRich([saved]);
+            if(wrap.isConnected)wrap.remove();
+            await refreshMilestoneCompletions([saved]);
+            if(current()){renderShell(true);toast('项目计划节点已保存');}
+          }catch(error){if(current() && wrap.isConnected)modalMsg(wrap,error.message,'err');}
+          finally{submit.disabled=false;}
+        });
+      });
+    },
 
     masterSave: async function (pid) {
       if (!canEditMaster()) return toast('仅运营管理员 / 总裁可维护项目主数据', 'err');

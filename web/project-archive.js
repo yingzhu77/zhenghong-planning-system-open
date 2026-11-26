@@ -70,7 +70,7 @@
     }
     redraw();
     try {
-      var allowed = view === 'projectArchiveReview' ? [] : checked(await cfg.request('/api/project-archive/projects'));
+      var allowed = view === 'projectArchiveReview' ? [] : cfg.projects();
       if (!current()) return;
       projects = allowed;
       if (view === 'projectArchiveReview') {
@@ -111,7 +111,7 @@
   }
 
   function projectSelect(selected, prompt, action) {
-    return '<div class="archive-field"><label for="archive-project">项目</label><select id="archive-project" name="project_id" ' + action + '><option value="">' + prompt + '</option>'
+    return '<div class="archive-field"><label for="archive-project">搜索范围</label><select id="archive-project" name="project_id" ' + action + '><option value="">' + prompt + '</option>'
       + options(projects, selected) + '</select></div>';
   }
 
@@ -159,7 +159,6 @@
       + '" oninput="ProjectArchive.searchInput(this.name,this.value)" placeholder="项目、资料名称、证号、分期或楼栋"></div>'
       + projectSelect(search.project_id, '全部授权项目', 'onchange="ProjectArchive.searchInput(this.name,this.value)"')
       + '<button id="archive-search-submit" class="btn primary" type="submit">搜索</button></form>' : review ? '' : '<div class="archive-controls">'
-      + projectSelect(target.project, '选择项目', 'onchange="ProjectArchive.selectProject(this.value)"')
       + (project && !target.item ? facet('分期', 'phase', facets.phases) + facet('地块', 'parcel', facets.parcels) + facet('资料类别', 'category', facets.categories) : '')
       + (project && target.item ? '<button class="btn ghost" type="button" data-archive-project="' + esc(project.id)
         + '" onclick="ProjectArchive.selectProject(this.dataset.archiveProject)">查看项目全部档案</button>' : '') + '</div>';
@@ -167,7 +166,7 @@
     var rows = items.map(function (item) { return row(item, view, !!target.item && items.length === 1); }).join('');
     var empty = target.item ? '此条目已不存在或超出当前查阅范围。' : searchMode ? '没有匹配的资料。' : review ? '暂无归属待核条目。' : '暂无符合条件的档案。';
     return '<section class="card project-archive"><div class="archive-header"><h2>' + esc(heading) + '</h2><div class="archive-header-actions">'
-      + (view !== 'projectArchive' ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchive\')">项目档案</button>' : '')
+      + (view !== 'projectArchive' ? '<button type="button" class="btn ghost sm" onclick="App.materialTab(\'projectArchive\')">返回项目档案</button>' : '')
       + (!searchMode ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchiveSearch\')">搜索资料</button>' : '')
       + (!review && cfg.S.profile.role === 'ops' ? '<button type="button" class="btn ghost sm" onclick="App.view(\'projectArchiveReview\')">归属待核</button>' : '')
       + '</div></div>' + controls
