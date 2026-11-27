@@ -138,6 +138,8 @@ test('actual Edge browses archive groups, searches within approved scopes and la
  const f=await fixture(t),{createApp}=await import('../server/app.mjs'),{chromium,expect}=await import('@playwright/test');
  const dir=await mkdtemp(path.join(os.tmpdir(),'project-archive-browser-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const id=randomUUID(),fileKey=`project-archive/${id}.pdf`,pdf=await PDFDocument.create();
+ const originalName="《匿名项目总图·图纸》 (A-1; D'Angelo 100% & Survey) "+'DETAIL-'.repeat(13)+'B.PDF';
+ const formerTitle='旧版归档标准名称',mergedTitle='历史合并目录名称',mergedId=randomUUID();
  pdf.addPage([640,320]).drawText('Approved archive file',{x:48,y:240,size:24});
  const approved=await pdf.save();
  await mkdir(path.join(dir,'project-archive'));
@@ -145,9 +147,11 @@ test('actual Edge browses archive groups, searches within approved scopes and la
  const insert=(project,title,category,phase,parcel,status,options={})=>f.admin.query(`INSERT INTO app_private.project_archive_items
    (id,project_id,title,category,coverage,aliases,credential_number,status,requires_redaction,file_variant,storage_key,file_sha256)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[options.id||randomUUID(),project,title,category,
-   JSON.stringify([{phase,parcel,buildings:['1号楼']}]),['示例档案别名'],options.number||'',status,
+   JSON.stringify([{phase,parcel,buildings:['1号楼']}]),['示例档案别名',...(options.aliases||[])],options.number||'',status,
    !options.id,options.id?'ordinary':null,options.id?fileKey:null,options.id?createHash('sha256').update(approved).digest('hex'):null]);
- await insert('demo-com','示例建设工程规划许可','工程规划许可','一期','A地块','available',{id,number:'示例证号 A-1'});
+ await insert('demo-com',originalName,'工程规划许可','一期','A地块','available',{id,number:'示例证号 A-1',aliases:[formerTitle]});
+ await f.admin.query(`INSERT INTO app_private.project_archive_items(id,project_id,title,category,status,duplicate_of)
+   VALUES($1,'demo-com',$2,'工程规划许可','missing_original',$3)`,[mergedId,mergedTitle,id]);
  await insert('demo-com','示例出让合同','土地出让','二期','B地块','pending_redaction');
  await insert('demo-com','示例目录参照','施工许可','一期','A地块','missing_original');
  await insert('demo-com','匿名建筑规划图','工程图纸','一期','A地块','missing_original');
@@ -199,7 +203,7 @@ test('actual Edge browses archive groups, searches within approved scopes and la
   await archive.getByLabel('地块',{exact:true}).selectOption('A地块');
   await permittedCategory.selectOption('工程规划许可');
   await expect(archiveTable.locator('tbody tr')).toHaveCount(1);
-  await expect(archiveTable).toContainText('示例建设工程规划许可');
+  await expect(archiveTable.locator('.archive-title')).toHaveText(originalName);
   await groups.filter({hasText:'施工验收'}).click();
   await expect(archiveTable.locator('tbody tr')).toHaveCount(12);
   await archive.getByRole('button',{name:'查看更多',exact:true}).click();
@@ -223,25 +227,44 @@ test('actual Edge browses archive groups, searches within approved scopes and la
   await page.screenshot({path:path.join(artifacts,'search-narrow.png'),fullPage:true});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
   assert.ok((await overview.boundingBox()).y<(await archive.boundingBox()).y);
-  await archive.getByRole('link',{name:'示例建设工程规划许可'}).click();
+  for(const q of [originalName,formerTitle,mergedTitle]){
+   const response=page.waitForResponse(result=>result.url().endsWith('/api/project-archive/search') && result.request().postDataJSON()?.q===q);
+   await search.locator('#archive-query').fill(q);
+   await search.getByRole('button',{name:'搜索',exact:true}).click();
+   assert.deepEqual((await (await response).json()).data.items.map(item=>item.id),[id]);
+   await expect(archiveTable.locator('tbody tr')).toHaveCount(1);
+   await expect(archive.getByRole('link',{name:originalName,exact:true})).toBeVisible();
+  }
+  await archive.getByRole('link',{name:originalName,exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`#project-archive\\?project=demo-com&item=${id}$`));
   await expect(archive.locator('#archive-focused-item')).toBeFocused();
   await expect(archive.locator('#archive-focused-item')).toBeInViewport();
   await expect(archiveTable.locator('tbody tr')).toHaveCount(1);
   await expect(archive).toContainText('可查阅');
   await page.reload();
-  await expect(archive.locator('#archive-focused-item')).toContainText('示例建设工程规划许可');
+  await expect(archive.locator('#archive-focused-item .archive-title')).toHaveText(originalName);
   const [preview,previewResponse]=await Promise.all([page.waitForEvent('popup'),
     page.context().waitForEvent('response',response=>response.url()===url+`/api/project-archive/${id}?inline=1`),
     archive.getByRole('link',{name:'预览',exact:true}).click()]);
   await expect(preview).toHaveURL(url+`/api/project-archive/${id}?inline=1`);
   assert.match(previewResponse.headers()['content-disposition'],/^inline/);
+  const encodedName=previewResponse.headers()['content-disposition'].split("filename*=UTF-8''")[1];
+  assert.doesNotMatch(encodedName,/['()*]/u);
+  assert.equal(decodeURIComponent(encodedName),originalName);
   assert.equal(previewResponse.headers()['content-type'],'application/pdf');
   await preview.close();
   const [download]=await Promise.all([page.waitForEvent('download'),archive.getByRole('link',{name:'下载',exact:true}).click()]);
-  assert.match(download.suggestedFilename(),/示例建设工程规划许可.*\.pdf$/);
+  assert.equal(download.suggestedFilename(),originalName);
   assert.equal(await download.failure(),null);
   assert.deepEqual(await readFile(await download.path()),Buffer.from(approved));
+  const mergedLink=`#project-archive?project=demo-com&item=${mergedId}`;
+  await page.goto('about:blank');
+  await page.goto(url+'/'+mergedLink);
+  await expect(archive.locator('#archive-focused-item .archive-title')).toHaveText(originalName);
+  const mergedDownload=await page.request.get(url+`/api/project-archive/${mergedId}`);
+  assert.equal(mergedDownload.status(),200);
+  assert.equal(decodeURIComponent(mergedDownload.headers()['content-disposition'].split("filename*=UTF-8''")[1]),originalName);
+  assert.deepEqual(await mergedDownload.body(),Buffer.from(approved));
   await f.admin.query('DELETE FROM public.project_members WHERE user_id=$1',[viewer.id]);
   await page.reload();
   await expect(archive.getByRole('alert')).toContainText('当前账号无法查看此项目档案');

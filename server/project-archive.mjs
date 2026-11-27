@@ -207,6 +207,16 @@ async function readApprovedFile(uploadDir, row) {
   }
 }
 
+function archiveDownloadName(row, ext) {
+  const title = row.title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/gu, '_');
+  const suffix = path.extname(title).toLowerCase();
+  const sameType = suffix === ext || (ext === '.jpg' && suffix === '.jpeg');
+  if (row.file_variant === 'ordinary' && sameType) return title;
+  const stem = sameType ? title.slice(0, -suffix.length) : title;
+  const safeStem = Array.from(stem).slice(0, 120).join('');
+  return `${safeStem}${row.file_variant === 'redacted' ? '_脱敏版' : ''}${ext}`;
+}
+
 export async function loadProjectArchiveFile(pool, user, uploadDir, inputId, input) {
   requestObject(input, ['inline']);
   if (input.inline !== undefined && input.inline !== '1') throw new HttpError(400, '档案预览请求格式不正确', 'invalid_archive_request');
@@ -228,8 +238,7 @@ export async function loadProjectArchiveFile(pool, user, uploadDir, inputId, inp
       'SELECT app_private.record_project_archive_access($1,$2,$3,$4,$5,$6) AS allowed',
       [row.id, row.project_id, row.file_sha256, row.file_variant, row.title, inline ? 'preview' : 'download'])).rows[0].allowed);
     if (!delivered) throw notFound();
-    const safeTitle = Array.from(row.title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"/\\|?*]/gu, '_')).slice(0, 120).join('');
-    const name = `${safeTitle}${row.file_variant === 'redacted' ? '_脱敏版' : ''}${approved.ext}`;
+    const name = archiveDownloadName(row, approved.ext);
     return { buffer: approved.buffer, type: approved.type, name, inline };
   } finally {
     archiveFileJobs--;

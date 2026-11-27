@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import sharp from 'sharp';
 import { createApp } from '../server/app.mjs';
 import { createUser } from '../scripts/create-user.mjs';
 import { seedDemo } from '../scripts/seed-demo.mjs';
@@ -15,6 +16,13 @@ const api = '/api/project-archive';
 const secret = 'ORIGINAL PRIVATE MARKER 889900';
 const approved = 'APPROVED EDITION';
 const fixturePassword = 'archive-fixture-password';
+
+function archivedFileName(response) {
+  const encoded = response.headers.get('content-disposition')?.split("filename*=UTF-8''")[1];
+  assert.ok(encoded);
+  assert.doesNotMatch(encoded, /['()*]/u);
+  return decodeURIComponent(encoded);
+}
 
 async function makePdf(text, { reverseCrop = false } = {}) {
   const document = await PDFDocument.create();
@@ -175,6 +183,7 @@ test('preview and download only deliver the registered redacted document and aud
     assert.match(response.headers.get('cache-control'), /no-store/);
     assert.match(response.headers.get('content-disposition'), new RegExp(`^${disposition}`));
     assert.doesNotMatch(response.headers.get('content-disposition'), /889900|controlled-original/);
+    assert.equal(archivedFileName(response), '已核准查阅施工证_脱敏版.pdf');
     const body = Buffer.from(await response.arrayBuffer());
     assert.deepEqual(body, bytes);
     assert.notDeepEqual(body, original);
@@ -191,6 +200,11 @@ test('preview and download only deliver the registered redacted document and aud
   const originalRequest = await request(`${api}/${ids.res}?original=1`, resident);
   if (originalRequest.status === 200) assert.notDeepEqual(Buffer.from(await originalRequest.arrayBuffer()), original);
   else assert.ok([400, 403, 404].includes(originalRequest.status));
+  await admin.query('UPDATE app_private.project_archive_items SET title=$2 WHERE id=$1', [ids.res, '封存施工证.PDF']);
+  const protectedEdition = await request(`${api}/${ids.res}`, resident);
+  assert.equal(protectedEdition.status, 200);
+  assert.equal(archivedFileName(protectedEdition), '封存施工证_脱敏版.pdf');
+  assert.deepEqual(Buffer.from(await protectedEdition.arrayBuffer()), bytes);
   const audit = (await admin.query('SELECT action FROM app_private.project_archive_access_events')).rows.map(row => row.action);
   assert.ok(audit.includes('preview') && audit.includes('download'));
   await writeFile(publishedFile, original);
@@ -216,13 +230,14 @@ test('approved originals use a separate storage key and retain the project acces
     assert.equal((await request(`${api}/${ids.res}${query}`, commercial)).status, 404);
     const response = await request(`${api}/${ids.res}${query}`, ops);
     assert.equal(response.status, 200);
+    assert.equal(archivedFileName(response), '已核准查阅施工证.pdf');
     const file = Buffer.from(await response.arrayBuffer());
     assert.deepEqual(file, original);
     assert.equal((await PDFDocument.load(file)).getSubject(), secret);
   }
 });
 
-test('archive duplicates preserve same-project links and OFD originals remain downloadable', { timeout: 45000 }, async t => {
+test('archive duplicates preserve same-project links and JPEG and OFD originals keep their source filenames', { timeout: 45000 }, async t => {
   const { ids, admin, request, login, data, bytes, publishedFile } = await fixture(t);
   const resident = await login('demo-pm-res'), commercial = await login('demo-pm-com');
   const alias = await addItem(admin, { project: 'demo-res', title: 'WPS 重复占位', status: 'missing_original' });
@@ -239,23 +254,35 @@ test('archive duplicates preserve same-project links and OFD originals remain do
   assert.deepEqual(Buffer.from(await original.arrayBuffer()), bytes);
   assert.equal((await admin.query('SELECT item_id FROM app_private.project_archive_access_events')).rows[0].item_id, ids.res);
 
-  const ofd = await addItem(admin, { project: 'demo-res', title: '版式许可证', status: 'missing_original' });
-  const storageKey = `project-archive/${ofd}-original.ofd`;
-  const container = Buffer.from('504b03044f46442e786d6c', 'hex');
-  await writeFile(path.join(path.dirname(publishedFile), path.basename(storageKey)), container);
-  await admin.query(`UPDATE app_private.project_archive_items SET status='available',
-    requires_redaction=false,file_variant='ordinary',storage_key=$2,file_sha256=$3 WHERE id=$1`,
-    [ofd, storageKey, createHash('sha256').update(container).digest('hex')]);
-  const listed = (await data(`${api}/search`, resident, { q: '版式许可证' })).items[0];
-  assert.equal(listed.file_available, true);
-  assert.equal(listed.preview_available, false);
-  assert.equal((await request(`${api}/${ofd}?inline=1`, resident)).status, 415);
-  assert.equal((await request(`${api}/${ofd}`, commercial)).status, 404);
-  const downloaded = await request(`${api}/${ofd}`, resident);
-  assert.equal(downloaded.status, 200);
-  assert.match(downloaded.headers.get('content-disposition'), /^attachment/);
-  assert.equal(downloaded.headers.get('content-type'), 'application/ofd');
-  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), container);
+  const formats = [
+    { name: "版式许可证 (一期's 100%).OFD", ext: 'ofd', type: 'application/ofd', preview: false,
+      file: Buffer.from('504b03044f46442e786d6c', 'hex') },
+    { name: "施工照片 A'1（补图） (二期).JpEg", ext: 'jpg', type: 'image/jpeg', preview: true,
+      file: await sharp({ create: { width: 40, height: 30, channels: 3, background: '#8be' } }).jpeg().toBuffer() }
+  ];
+  for (const { name, ext, type, preview, file } of formats) {
+    const id = await addItem(admin, { project: 'demo-res', title: name, status: 'missing_original' });
+    const storageKey = `project-archive/${id}-original.${ext}`;
+    await writeFile(path.join(path.dirname(publishedFile), path.basename(storageKey)), file);
+    await admin.query(`UPDATE app_private.project_archive_items SET status='available',
+      requires_redaction=false,file_variant='ordinary',storage_key=$2,file_sha256=$3 WHERE id=$1`,
+      [id, storageKey, createHash('sha256').update(file).digest('hex')]);
+    const listed = (await data(`${api}/search`, resident, { q: name })).items;
+    assert.deepEqual(listed.map(item => [item.id, item.title, item.file_available, item.preview_available]), [[id, name, true, preview]]);
+    assert.equal((await request(`${api}/${id}`, commercial)).status, 404);
+    const downloaded = await request(`${api}/${id}`, resident);
+    assert.equal(downloaded.status, 200);
+    assert.match(downloaded.headers.get('content-disposition'), /^attachment/);
+    assert.equal(archivedFileName(downloaded), name);
+    assert.equal(downloaded.headers.get('content-type'), type);
+    assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), file);
+    const inline = await request(`${api}/${id}?inline=1`, resident);
+    assert.equal(inline.status, preview ? 200 : 415);
+    if (preview) {
+      assert.equal(archivedFileName(inline), name);
+      assert.deepEqual(Buffer.from(await inline.arrayBuffer()), file);
+    }
+  }
 });
 
 test('archive group summaries count canonical authorized entries beyond the list limit', { timeout: 45000 }, async t => {

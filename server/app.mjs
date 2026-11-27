@@ -416,7 +416,8 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   }));
   app.get('/api/project-archive/:id', auth.requireUser, asyncRoute(async (req, res) => {
     const file = await loadProjectArchiveFile(pool, req.user, uploadDir, req.params.id, req.query);
-    res.set('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="document"; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    const fileName = encodeURIComponent(file.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    res.set('Content-Disposition', `${file.inline ? 'inline' : 'attachment'}; filename="document"; filename*=UTF-8''${fileName}`);
     if (file.inline) res.set({ 'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'self'" });
     res.type(file.type).send(file.buffer);
   }));
