@@ -127,6 +127,31 @@ test('projection selectors reject invalid payloads and display escapes source te
   assert.doesNotMatch(followups,/<script|<iframe|<img|人员&lt;iframe&gt;|不在投影范围/);
 });
 
+test('Hongfang projection uses its own rolling dates, distinct monthly feedback and the existing summary sections',()=>{
+  const context={console};context.window=context;vm.createContext(context);
+  for(const file of ['planning-windows.js','rich-text.js','monthly-summaries.js','meeting-view.js'])vm.runInContext(readFileSync(new URL(file,web),'utf8'),context);
+  const api=context.MeetingView,selection={type:'com',projectIds:['hf','other-com'],period:'2026-10-19',line:'设计部',section:'nodes'};
+  const nodes=[['1','hf','2026-10-02','往期仍有效的延期节点'],['2','hf','2026-11-18','跨月的最后一日节点'],
+    ['3','hf','2026-11-19','滚动窗口外节点'],['4','other-com','2026-10-02','其他项目沿原自然月节点'],
+    ['5','hf','2026-10-12','已经闭环的原计划'],['6','hf','2026-10-19','共同窗口节点'],['7','hf','2026-09-30','上月待闭环节点']]
+    .map(([id,project_id,plan_date,name])=>({id,project_id,plan_date,name,biz_line:'设计部',level:'工序'}));
+  const statuses=nodes.filter(node=>node.project_id==='hf').map(node=>({milestone_id:node.id,completed:node.id==='5',
+    extension_approved:node.id==='1',effective_due:node.id==='1'?'2099-10-21':node.plan_date}));
+  const event=(milestone_id,week,author_id,progress)=>({milestone_id,week,author_id,author_name:author_id,progress,blocker:'等待&lt;图纸&gt;'});
+  const model={target:api.target(selection),projects:[{id:'hf',name:'弘坊示例'},{id:'other-com',name:'相邻商业'}],reports:[],nodes,drawings:[],attachments:[],
+    hongfangFeedback:{statuses,rows:[event('6','2026-10-19','同一提报人','这次周报；已更新<进展>')],recent:[event('6','2026-10-12','同一提报人','旧版进展')]}};
+  const weekly=api.html(model);
+  for(const text of ['2026-10-19 至 2026-11-18','跨月的最后一日节点','往期仍有效的延期节点','延期已批准','其他项目沿原自然月节点','这次周报；已更新&lt;进展&gt;'])assert.ok(weekly.includes(text),text);
+  assert.doesNotMatch(weekly,/滚动窗口外节点|已经闭环的原计划|旧版进展|<textarea/);
+  model.target=api.target({...selection,section:'monthly',summaryMonth:'2026-10'});
+  model.hongfangFeedback.rows=[event('6','2026-10-26','同一提报人','月内最新的进展')];
+  model.hongfangFeedback.recent=[event('6','2026-10-19','同一提报人','月内较旧的进展'),event('7','2026-09-21','另一提报人','前月不投影')];
+  const monthly=api.html(model);
+  for(const text of ['2026-10-01 至 2026-10-31','月内最新反馈','月内最新的进展','上月待闭环节点','已经闭环的原计划','10月工作总结','11月工作计划'])assert.ok(monthly.includes(text),text);
+  assert.doesNotMatch(monthly,/跨月的最后一日节点|其他项目沿原自然月节点|月内较旧的进展|前月不投影/);
+  assert.ok(monthly.indexOf('data-projection-section="monthly-nodes"')<monthly.indexOf('data-projection-section="monthly-summary"'));
+});
+
 test('weekly projection centers plan headers and merged modules and balances real progress across display sizes',async t=>{
   const context={console};context.window=context;vm.createContext(context);
   for(const file of ['planning-windows.js','rich-text.js','monthly-summaries.js','meeting-view.js'])vm.runInContext(readFileSync(new URL(file,web),'utf8'),context);

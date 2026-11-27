@@ -872,9 +872,10 @@
   function lineMilestones() {
     var ids = {};
     myProjects().forEach(function (p) { ids[p.id] = true; });
-    var disc = myDisc();
+    var disc = myDisc(), hongfangLines = ids.hf ? myBizLines('hf') : [];
     return S.milestones.filter(function (m) {
       if (!ids[m.project_id]) return false;
+      if (m.project_id==='hf' && m.biz_line) return hongfangLines.indexOf(m.biz_line)>=0;
       if (!disc) return true;
       return (m.line || '') === disc;
     }).sort(function (a, b) {
@@ -1231,7 +1232,8 @@
       S.pmProject = S.pmProject || (myProjects()[0] && myProjects()[0].id);
       await preparePM();
       S.view = 'form';
-      await loadInlineCollaboration();
+      configureReporter();
+      await Promise.all([loadInlineCollaboration(),window.BaselineCore?.loadHongfang()]);
       if(epoch!==dataEpoch)return;
     }
     renderShell();
@@ -1534,6 +1536,13 @@
     if(window.PlanningAI)window.PlanningAI.configure({getContext:planningAIContext,request:planningAIRequest,memoryRequest:planningAIMemoryRequest,onApply:planningAIApply,onUndo:planningAIUndo,onViewDraft:function(options){if(options && options.month && window.MonthlyPlans)window.MonthlyPlans.aiView(options.month);var target=options && options.month && document.querySelector('[data-plan-month="'+options.month+'"]') || document.querySelector('[data-rich-editor-for="bi_pg_0"]') || document.getElementById('bi_pg_0');if(target)target.scrollIntoView({behavior:'smooth',block:'center'});},notify:toast});
     if(window.BaselineCore)window.BaselineCore.configure({S:S,esc:esc,richItem:richItem,weekWindow:reportWindow,
       reportedStatus:function(key,options){return window.CompletionReview?.reportedStatus?.(key,options) || '';},
+      request:reporterRequest,notify:toast,
+      hongfangContext:function(){
+        if(S.view!=='form' || S.profile?.role!=='pm' || S.pmProject!=='hf' || !canReportBizLine(S.pmLine,'hf'))return null;
+        var week=window.PlanningWindows?.periodStart(S.pmPeriod,S.pmReport?.submitted_at || S.pmReport?.created_at);
+        return week?{week:week,line:S.pmLine,project_id:'hf'}:null;
+      },
+      completionAction:function(key,options){return window.CompletionReview?.actionHtml(key,options) || '';},
       baselineState:function(){return dataState.milestones || {};},render:function(){renderShell(true);},flush:snapDraft});
     if(window.ManagementReader)window.ManagementReader.configure({S:S,esc:esc,richItem:richItem,request:reporterRequest,
       render:function(){renderShell(true);},toast:toast,canRead:canReadManagement,
@@ -1577,7 +1586,11 @@
       richItem:richItem,richCopy:richCopy,richCollect:richCollect,
       render:function(){renderShell(true);},toast:toast,flush:snapDraft,saveDraft:saveDraft,
       recognition:recognitionFromCurrentReport,queryCompletions:queryCompletions,loadMoreCompletions:loadMoreCompletions,
-      afterSaved:async function(row){return loadData(row.kind==='milestone'?['milestones','completions']:['completions'],true);}});
+      afterSaved:async function(row){
+        var results=await Promise.all([loadData(row.kind==='milestone'?['milestones','completions']:['completions'],true),
+          row.kind==='milestone' && row.project_id==='hf' ? window.BaselineCore?.loadHongfang(true) : null]);
+        return results[0];
+      }});
     if (window.ReportAttachments) window.ReportAttachments.configure({S:S,esc:esc,render:function(){renderShell(true);},toast:toast,flush:snapDraft,saveDraft:saveDraft,
       canEditScope:function(){return !S.pmScopeTransition && canCapturePMDraft() && (!isCom(S.pmProject) || canReportBizLine(S.pmLine));}});
     if (window.ReporterTasks) window.ReporterTasks.configure({S:S,esc:esc,bizLines:businessLinesForProject(S.pmProject),myBizLines:myBizLines,scopeProjectIds:pmScopeProjectIds,isCommercial:function(){return isCom(S.pmProject);},richItem:richItem,richCopy:richCopy,richCollect:richCollect,weekNo:weekNo,currentPeriod:currentPeriod,
@@ -2004,7 +2017,7 @@
       var future=S.view==='form' && futureReportWeek(S.pmPeriod);
       await preparePM(future && !earlyCollaborationRooms(future).length ? currentPeriod() : undefined);
     }
-    await loadInlineCollaboration();
+    await Promise.all([loadInlineCollaboration(),window.BaselineCore?.loadHongfang(!!force)]);
     if(S.profile.role==='pm' && S.view==='form')await loadData(['projectPeople']);
     if(S.profile.role==='pm' && S.view==='form' && S.coordinationHistoryOpen)await window.CompletionReview?.loadInitiated(force);
     if (navigation !== pageNavigation || epoch !== dataEpoch || !S.profile) return;
@@ -2917,13 +2930,13 @@
     var myItems = (S.bizItems || []).filter(function (r) { return (r.name || '').trim(); });
     var myNodes = (S.bizNodes || []).filter(function (r) { return (r.name || '').trim(); });
     var coreSection = window.BaselineCore
-      ? '<div id="baseline-core-summary">' + window.BaselineCore.personalCoreHtml({commercial:commercial,projectIds:pmScopeProjectIds(),discipline:myDisc(),allScopes:!!S.pmReportScope && !professionalPMScope()}) + '</div>'
+      ? '<div id="baseline-core-summary">' + (pid==='hf'?window.BaselineCore.hongfangPersonalHtml():window.BaselineCore.personalCoreHtml({commercial:commercial,projectIds:pmScopeProjectIds(),discipline:myDisc(),allScopes:!!S.pmReportScope && !professionalPMScope()})) + '</div>'
         + (myNodes.length ? '<details><summary>原手填节点与草稿（保留，不参与自动汇总）</summary><div class="tablewrap"><table class="plan-form-table"><thead><tr><th>节点</th><th>计划完成时间</th><th>原记录进展</th></tr></thead><tbody>'
           + myNodes.map(function(n){return '<tr><td>'+richItem(n,'name')+'</td><td>'+esc(sd(n.plan))+'</td><td>'+richItem(n,'prog')+'</td></tr>';}).join('')+'</tbody></table></div></details>' : '')
       : '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
     var coreWindow = reportWindow(S.pmPeriod,cur && (cur.submitted_at || cur.created_at),'week');
     var corePlanHtml = '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>一、本周核心节点计划</h3>'
-      + '<span class="plan-section-note">'+esc(coreWindow ? coreWindow.start+' 至 '+coreWindow.end : '所选报告周')+'</span></div>'
+      + (pid==='hf'?'':'<span class="plan-section-note">'+esc(coreWindow ? coreWindow.start+' 至 '+coreWindow.end : '所选报告周')+'</span>')+'</div>'
       + coreSection + '</section>';
     var odNum = myItems.filter(itemOverdue).length;
     var myItem = itemStat(cur);
@@ -4488,10 +4501,11 @@
         return '<option value="' + esc(p.id) + '"' + (projectFilter === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
       }).join('');
     }
+    var hongfang = projectFilter==='hf';
     var head = '<div class="card"><div class="cardhd"><h2 style="margin:0">项目计划 · <b>'
-      + esc(disc || '项目全专业（项目经理视角）') + '</b></h2>'
+      + esc(hongfang ? (myBizLines('hf').join('、') || '弘坊专业范围') : disc || '项目全专业（项目经理视角）') + '</b></h2>'
       + '<span class="hint" style="margin:0">'
-      + (disc ? '只看本专业的节点' : '未设置专业条线，按项目经理视角显示我负责项目的全部节点')
+      + (hongfang ? '按弘坊已授权的商业模块查看节点' : disc ? '只看本专业的节点' : '未设置专业条线，按项目经理视角显示我负责项目的全部节点')
       + '　|　参与项目 ' + visibleProjects.length + ' 个　|　节点 ' + list.length + ' 条</span></div>'
       + '<div class="reporter-line-filters no-print">'+(projectId?'':'<div><label for="reporter-line-project">筛选项目</label>'
       + '<select id="reporter-line-project" onchange="App.mlineFilter(\'mlineP\',this.value)">' + options() + '</select></div>')
@@ -4507,18 +4521,20 @@
       var d = m.done ? null : dayDiff(m.forecast_date, m.plan_date), L = m.done ? 'gray' : lightOf(d);
       return '<tr data-milestone="'+m.id+'"><td>' + richItem(m, 'name') + (m.is_key ? ' <span class="chip key">关键</span>' : '') + '</td>'
         + '<td class="muted">' + esc(m.line || '—') + '</td><td class="muted">' + esc(m.level || '—') + '</td>'
+        + (m.project_id==='hf'?'<td data-node-owner>'+esc(m.owner_name || '—')+'</td>':'')
         + '<td class="muted">' + esc(sd(m.plan_date)) + '</td>'
         + '<td class="muted">' + esc(sd(m.forecast_date)) + '</td>'
         + '<td>' + (m.done ? '<span class="badge gray">已完成</span>' : devTxt(d)) + '</td>'
         + '<td><span class="dot d-' + L + '"></span>' + deviationStatus(d,m.done) + '</td>'
         + '<td class="muted">' + esc(m.standard || '—') + '</td>'
-        + '<td>' + (m.note?'<div class="muted personal-node-note">'+richItem(m,'note')+'</div>':'')
+        + '<td>' + (m.note?'<div class="muted personal-node-note'+(m.project_id==='hf'?' project-node-source':'')+'">'+richItem(m,'note')+'</div>':'')
         + (window.CompletionReview ? window.CompletionReview.actionHtml('milestone:'+m.project_id+':'+m.id) : '<span class="muted">申报组件尚未就绪，请刷新重试</span>') + '</td></tr>';
     }
     var tables = visibleProjects.map(function (p) {
       return '<section class="reporter-node-project" data-project="' + esc(p.id) + '"><h4>' + esc(p.name)
         + '<span class="chip">' + byProject[p.id].length + ' 条</span></h4><div class="tablewrap"><table><thead><tr>'
         + '<th style="width:20%">节点</th><th style="width:7%">条线</th><th style="width:7%">层级</th>'
+        + (p.id==='hf'?'<th scope="col">责任人</th>':'')
         + '<th style="width:9%">计划</th><th style="width:11%">预计完成</th><th style="width:7%">偏差</th>'
         + '<th style="width:8%">灯号</th><th style="width:14%">完成标准</th><th>完成／延期申报</th></tr></thead>'
         + '<tbody>' + byProject[p.id].map(rowHtml).join('') + '</tbody></table></div></section>';
@@ -4526,8 +4542,8 @@
     return '<div class="reporter-workbench personal-nodes">' + head
       + '<div class="card"><div class="cardhd"><h3>我负责的节点<span class="chip">' + list.length + ' 条</span></h3>'
       + '<span class="hint" style="margin:0">按项目分组，组内按' + (mode === 'plan' ? '计划完成时间' : '到期时间（预计优先，未填用计划）') + '由近到远；未填时间排最后。统计、偏差与灯号使用已保存数据。</span></div>'
-      + (disc ? '' : '<div class="hint" style="margin-bottom:10px">你还没有被指定专业条线，现在看到的是负责项目全部专业的节点。运营管理员可在「成员管理」中指定条线。</div>')
-      + '<p class="notice">节点无需每周重复填写；到实际完成或需要延期时，在对应节点申报。原计划、预计时间及历史说明保留展示。</p>'
+      + (disc || hongfang ? '' : '<div class="hint" style="margin-bottom:10px">你还没有被指定专业条线，现在看到的是负责项目全部专业的节点。运营管理员可在「成员管理」中指定条线。</div>')
+      + '<p class="notice">'+(hongfang?'全景节点按计划完成时间带入本期填报。实际完成或需要延期时，可在对应节点申报。':'节点无需每周重复填写；到实际完成或需要延期时，在对应节点申报。原计划、预计时间及历史说明保留展示。')+'</p>'
       + (tables || '<div class="empty">当前筛选范围没有节点，请核对项目筛选与节点归属。</div>')
       + '</div>'
       + '</div>';
@@ -4535,15 +4551,18 @@
 
   function viewProjectPlan(rows,editable) {
     var columns=['节点','专业 / 模块','层级','计划完成日期','预计完成日期','状态','验收标准','进展说明'];
+    var showOwners=rows.some(function(row){return row.project_id==='hf';});
+    if(showOwners)columns.splice(3,0,'责任人');
     if(editable)columns.push('操作');
     return '<section class="card project-plan"><div class="cardhd"><h3>项目全景计划</h3><span class="muted">'+rows.length+' 项节点</span></div>'
       +(rows.length?'<div class="tablewrap"><table><thead><tr>'+columns.map(function(label){return '<th scope="col">'+label+'</th>';}).join('')+'</tr></thead><tbody>'
         +rows.map(function(m){
           return '<tr><td>'+richItem(m,'name')+(m.is_key?' <span class="chip key">关键</span>':'')+'</td>'
             +'<td>'+esc(m.biz_line || m.discipline || m.line || '—')+'</td><td>'+esc(m.level || '—')+'</td>'
+            +(showOwners?'<td data-node-owner>'+esc(m.owner_name || '—')+'</td>':'')
             +'<td>'+esc(sd(m.plan_date))+'</td><td>'+esc(sd(m.forecast_date))+'</td>'
             +'<td>'+deviationStatus(m.done?null:dayDiff(m.forecast_date,m.plan_date),m.done)+'</td>'
-            +'<td>'+esc(m.standard || '—')+'</td><td>'+richItem(m,'note','—')+'</td>'
+            +'<td>'+esc(m.standard || '—')+'</td><td'+(showOwners?' class="project-node-source"':'')+'>'+richItem(m,'note','—')+'</td>'
             +(editable?'<td><button type="button" class="btn ghost sm" data-node-id="'+esc(m.id)+'" onclick="App.editProjectNode(this.dataset.nodeId)">编辑节点</button></td>':'')+'</tr>';
         }).join('')+'</tbody></table></div>':'<p class="empty">当前项目暂无计划节点。</p>')+'</section>';
   }

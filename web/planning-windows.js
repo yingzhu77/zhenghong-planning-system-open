@@ -91,6 +91,30 @@
       return String(a.plan_date).localeCompare(String(b.plan_date)) || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || String(a.id).localeCompare(String(b.id));
     });
   }
+  function hongfangMilestones(rows, statuses, line, window) {
+    var groups = { due: [], carry: [], missingDate: 0 };
+    if (!window) return groups;
+    var byId = new Map((statuses || []).map(function (row) { return [String(row.milestone_id), row]; }));
+    var scope = line === '__unassigned__' ? '' : line;
+    (rows || []).filter(function (row) { return row.project_id === 'hf' && (!line || scopeOf(row, true) === scope); })
+      .sort(function (a, b) { return String(a.plan_date || '').localeCompare(String(b.plan_date || ''))
+        || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || String(a.id).localeCompare(String(b.id)); })
+      .forEach(function (node) {
+        var plan = String(node.plan_date || '').slice(0, 10);
+        if (!parse(plan)) { groups.missingDate++; return; }
+        var status = byId.get(String(node.id));
+        var entry = { node: node, plan: plan, status: status || null };
+        if (plan >= window.start && plan < window.exclusiveEnd) groups.due.push(entry);
+        else if (plan < window.start && status && !status.completed) groups.carry.push(entry);
+      });
+    return groups;
+  }
+  function hongfangStateText(status, reference) {
+    if (!status) return '执行状态待刷新';
+    if (status.completed) return '已完成' + (status.completion_date ? ' · ' + status.completion_date : '');
+    var overdue = status.effective_due && status.effective_due < reference;
+    return status.extension_approved ? overdue ? '延期后仍逾期' : '延期已批准' : overdue ? '逾期未完成' : '待完成';
+  }
   function nodeFromMilestone(row) {
     return { milestone_id: row.id, name: row.name || '', plan: String(row.plan_date || '').slice(0, 10),
       forecast: String(row.forecast_date || '').slice(0, 10), prog: '', is_key: !!row.is_key, custom: false };
@@ -118,5 +142,6 @@
   }
   global.PlanningWindows = { todayShanghai: todayShanghai, addDays: addDays, monday: monday, addMonth: addMonth,
     windowFor: windowFor, periodStart: periodStart, samePeriod: samePeriod, scopedMilestones: scopedMilestones,
-    scopeOf: scopeOf, nodeFromMilestone: nodeFromMilestone, prefillNodes: prefillNodes, groupProjects: groupProjects };
+    scopeOf: scopeOf, hongfangMilestones: hongfangMilestones, hongfangStateText: hongfangStateText,
+    nodeFromMilestone: nodeFromMilestone, prefillNodes: prefillNodes, groupProjects: groupProjects };
 })(window);

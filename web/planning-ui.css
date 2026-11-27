@@ -160,6 +160,7 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
 .project-plan table{min-width:780px}
 .project-plan th:first-child{min-width:10rem}
 .project-plan td:last-child button{white-space:nowrap}
+.project-node-source{white-space:pre-line;min-width:12rem;overflow-wrap:anywhere}
 .project-node-form{display:grid;gap:12px}
 .project-node-form label{display:grid;gap:4px}
 .project-node-form input{width:100%}

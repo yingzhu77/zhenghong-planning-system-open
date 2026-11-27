@@ -62,6 +62,33 @@ test('automatic nodes require explicit scope, stable identity and the baseline p
   assert.deepEqual(plain(W.scopedMilestones(rows, { projectId: 'beta', commercial: true, bizLine: '土建工程（东地块）', window: options.window })), []);
 });
 
+test('Hongfang windows use the baseline date and carry open milestones including approved extensions', () => {
+  const rows = [
+    [1, 'hf', '设计部', '2026-10-18', '2026-11-20'],
+    [2, 'hf', '设计部', '2026-10-19', '2026-12-01'],
+    [3, 'hf', '设计部', '2026-11-18', '2026-11-19'],
+    [4, 'hf', '设计部', '2026-11-19', '2026-10-20'],
+    [5, 'hf', '设计部', '2026-10-10', ''],
+    [6, 'hf', '工程部', '2026-10-20', ''],
+    [7, 'hf', '设计部', '', ''],
+    [8, 'other', '设计部', '2026-10-19', ''],
+    [9, 'hf', '', '2026-10-20', '']
+  ].map(([id, project_id, biz_line, plan_date, forecast_date]) => ({ id, project_id, biz_line, plan_date, forecast_date, is_key: false }));
+  const statuses = rows.map(row => ({ milestone_id: String(row.id), completed: row.id === 5,
+    effective_due: row.forecast_date || row.plan_date, extension_approved: row.id === 1 }));
+  const ids = list => Array.from(list, entry => entry.node.id);
+  const rolling = W.hongfangMilestones(rows, statuses, '设计部', W.windowFor('2026-10-19', 'month'));
+  assert.deepEqual(ids(rolling.due), [2, 3]);
+  assert.deepEqual(ids(rolling.carry), [1]);
+  assert.equal(rolling.missingDate, 1);
+  const week = W.windowFor('2026-10-19', 'week');
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '__unassigned__', week).due), [9]);
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '设计部', week).due), [2]);
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '设计部', W.windowFor('2026-10-01', 'month')).due), [5, 1, 2]);
+  assert.equal(W.hongfangStateText(rolling.carry[0].status, '2026-10-20'), '延期已批准');
+  assert.equal(W.hongfangStateText(rolling.carry[0].status, '2026-11-21'), '延期后仍逾期');
+});
+
 test('prefill preserves submitted snapshots, draft text, rich text and manual rows without name rebinding', () => {
   const baselines = [{ id: 10, name: '基准新名称', plan_date: '2026-10-20', forecast_date: '2026-10-21', is_key: true },
     { id: 11, name: '同名手填节点', plan_date: '2026-10-22', is_key: true }];

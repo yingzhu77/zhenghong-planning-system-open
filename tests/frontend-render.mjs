@@ -161,14 +161,14 @@ function run(role, options = {}) {
       : role === 'pzo'
         ? [{ user_id: 'u-pzo', name: '项目总', role: 'pzo', status: 'approved', project_id: options.pzoResidential ? 'p1' : 'p3' }]
       : role === 'pm-com'
-        ? [{ user_id: 'u-pm2', name: '示例土建负责人', role: 'pm', status: 'approved', project_id: 'p3', biz_line: '土建工程（东地块）', discipline: '工程' }]
+        ? [{ user_id: 'u-pm2', name: '示例土建负责人', role: 'pm', status: 'approved', project_id: options.commercialProject || 'p3', biz_line: '土建工程（东地块）', discipline: '工程' }]
         : [{ user_id: 'u-pm', name: '示例住宅经理', role: 'pm', status: 'approved', project_id: 'p1' }];
   if (options.profileMissing) DB.profiles = [];
   if (options.pmDiscipline && role === 'pm') DB.profiles[0].discipline = options.pmDiscipline;
   DB.project_members = role === 'pzo'
     ? [{ user_id: 'u-pzo', project_id: options.pzoResidential ? 'p1' : 'p3', role_in_project: 'pzo' }]
     : role === 'pm-com'
-    ? [{ user_id: 'u-pm2', project_id: 'p3', role_in_project: 'pm' }]
+    ? [{ user_id: 'u-pm2', project_id: options.commercialProject || 'p3', role_in_project: 'pm' }]
     : [{ user_id: 'u-pm', project_id: 'p1', role_in_project: 'pm' }];
   for (const project_id of options.extraProjectIds || []) DB.project_members.push({user_id:'u-pm',project_id,role_in_project:'pm'});
 
@@ -241,6 +241,10 @@ function run(role, options = {}) {
       if(url==='/api/project-archive/projects')return {ok:true,json:async()=>({data:role==='president' || role==='ops' ? DB.projects : DB.projects.filter(project=>DB.project_members.some(member=>member.user_id===uid && member.project_id===project.id))})};
       if(url==='/api/project-archive/list')return {ok:true,json:async()=>({data:{filters:{},group_counts:{证照批文:0,规划设计:0,施工验收:0,其他资料:0}}})};
       if(url==='/api/project-library/list')return {ok:true,json:async()=>({data:{items:[]}})};
+      if(url==='/api/milestone-feedback/list'){
+        const {week,line}=JSON.parse(init.body);
+        return {ok:true,json:async()=>({data:{week,line,rows:[],recent:[],statuses:[],can_write:false}})};
+      }
       const tables = { '/api/report-scopes/list': 'report_scopes', '/api/monthly-plans/list': 'monthly_plans',
         '/api/reporter-tasks/list': 'reporter_tasks', '/api/coordination-tasks/list': 'coordination_tasks', '/api/completions/list': 'completion_requests',
         '/api/report-attachments/list': 'report_attachments' };
@@ -789,6 +793,31 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
       ok(has(main(root.innerHTML), 'ISO 历史报告事项'), '归并后仍应按原周期值读回本人历史报告');
     } finally {
       DB.reports = original;
+    }
+  }
+
+  /* 弘坊本人计划与管理员全景用同一责任人登记，前者使用授权商业模块。 */
+  {
+    const originalProjects=DB.projects, originalMilestones=DB.milestones;
+    DB.projects=originalProjects.concat({id:'hf',name:'匿名商业分区',project_type:'com',sort_order:5});
+    DB.milestones=originalMilestones.concat(
+      {id:501,project_id:'hf',name:'东地块匿名节点',line:'土建',biz_line:'土建工程（东地块）',owner_name:'匿名东区负责人',note:'原表工期示例'},
+      {id:502,project_id:'hf',name:'西地块匿名节点',line:'土建',biz_line:'土建工程（西地块）',owner_name:'示例土建负责人'}
+    );
+    try {
+      const reporter=await run('pm-com',{commercialProject:'hf'});
+      await reporter.App.view('mline',null,'hf');
+      const mine=main(reporter.root.innerHTML);
+      ok(has(mine,'东地块匿名节点') && has(mine,'data-node-owner>匿名东区负责人') && has(mine,'原表工期示例')
+        && !has(mine,'西地块匿名节点'),'弘坊提报人应按商业模块查看全景节点及登记责任人');
+      const operator=await run('ops');
+      await operator.App.view('mline',null,'hf');
+      const plan=main(operator.root.innerHTML);
+      ok(has(plan,'项目全景计划') && has(plan,'data-node-owner>匿名东区负责人') && has(plan,'西地块匿名节点'),
+        '弘坊全景应列出登记责任人及各专业节点供运营查看');
+    } finally {
+      DB.projects=originalProjects;
+      DB.milestones=originalMilestones;
     }
   }
 

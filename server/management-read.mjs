@@ -128,7 +128,9 @@ async function archive(client, projectId, options, restricted) {
   const drawings = (await client.query(`SELECT id,project_id,kind,name,path,url,uploaded_by,sort_order,created_at
     FROM public.project_drawings WHERE project_id=$1 ORDER BY sort_order,id`, [projectId])).rows;
   const milestones = restricted ? [] : (await client.query(`SELECT id::text AS id,project_id,name,line,level,is_key,plan_date,
-    forecast_date,done,standard,note,rich_text,discipline,biz_line FROM public.milestones WHERE project_id=$1 ORDER BY sort_order,id`, [projectId])).rows;
+    forecast_date,done,standard,note,rich_text,discipline,biz_line,
+    CASE WHEN project_id='hf' THEN owner_name END AS owner_name
+    FROM public.milestones WHERE project_id=$1 ORDER BY sort_order,id`, [projectId])).rows;
   return { project_master: await sanitizeSchemeRows(client, 'project_master', master, options), project_phases: phases,
     project_drawings: await sanitizeSchemeRows(client, 'project_drawings', drawings, options), milestones };
 }

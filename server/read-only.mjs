@@ -5,7 +5,7 @@ const reads = new Set([
   '/auth/login', '/auth/logout', '/report-scopes/list', '/management-read',
   '/reporter-tasks/list', '/project-people/list', '/coordination-tasks/list',
   '/monthly-plans/list', '/completions/list', '/completions/statistics',
-  '/completions/preview', '/project-plan-statistics', '/report-attachments/list',
+  '/completions/preview', '/project-plan-statistics', '/milestone-feedback/list', '/report-attachments/list',
   '/project-library/list', '/project-library/unlock', '/project-archive/list', '/project-archive/search'
 ]);
 export function readOnlyGate(config) {

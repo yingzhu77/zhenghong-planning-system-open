@@ -86,6 +86,76 @@ async function expectSharedReportLayout(page) {
   await expect(form.locator('#report-attachment-upload')).toBeEnabled();
 }
 
+test('弘坊基准节点分期展示、保存回读并沿原完成与延期权限办理', { timeout: 90000 }, async t => {
+  const fixture = await createFixture(t);
+  const day = count => new Date(Date.parse(fixture.week+'T00:00:00Z')+count*86400000).toISOString().slice(0,10);
+  const add = async (name, planned, line = '设计部', done = false) => (await fixture.admin.query(`INSERT INTO public.milestones
+    (project_id,name,plan_date,forecast_date,biz_line,done,level,owner_name) VALUES ('hf',$1,$2,$3,$4,$5,'工序','样例责任人') RETURNING id::text`,
+    [name,planned,day(14),line,done])).rows[0].id;
+  const weeklyId = await add('弘坊本周施工图会签', day(1));
+  const carryId = await add('弘坊往期有效延期事项', day(-8));
+  await add('弘坊已经闭环事项', day(-9), '设计部', true);
+  await add('弘坊其他专业节点', day(2), '机电工程');
+  const browser = await chromium.launch({channel:'msedge',headless:true});
+  t.after(()=>browser.close());
+  const errors=[],requests=[];
+  const [lead,editor,ops]=await Promise.all(['design-pilot-lead','design-pilot-editor','demo-ops'].map(id=>login(browser,fixture,id,errors,requests)));
+  const headers={Origin:fixture.base};
+  const api=async (page,route,data)=>{
+    const response=await page.request.post(fixture.base+route,{headers,data});
+    assert.equal(response.status(),200,`${route} ${JSON.stringify((await response.json()).error)}`);
+    return (await response.json()).data;
+  };
+  const core = lead.locator('#baseline-core-summary');
+  const weekly = core.locator(`[data-hf-milestone-id="${weeklyId}"]`);
+  const carry = core.locator(`[data-hf-milestone-id="${carryId}"]`);
+  await expect(weekly).toBeVisible();
+  await expect(core.locator('[data-hf-milestone-group="carry"]')).toContainText('弘坊往期有效延期事项');
+  await expect(core).not.toContainText(/弘坊已经闭环事项|弘坊其他专业节点/);
+  await expect(core.getByLabel('计划日期范围')).toHaveValue('week');
+  const date=day(1); const monthRange=await lead.evaluate(week=>PlanningWindows.windowFor(week.slice(0,7)+'-01','month'),fixture.week);
+  await core.getByLabel('计划日期范围').selectOption('month');
+  await expect(core).toContainText(`${monthRange.start} 至 ${monthRange.end}`);
+  if(date>=monthRange.exclusiveEnd)await expect(weekly).toHaveCount(0);
+  await core.getByLabel('计划日期范围').selectOption('week');
+  await weekly.getByRole('button',{name:'填写反馈'}).click();
+  await weekly.getByRole('textbox',{name:/本周进展/}).fill('已完成初审\n等待复核');
+  await weekly.getByRole('textbox',{name:/本周卡点/}).fill('设备清单待确认');
+  const saved=lead.waitForResponse(response=>response.url().endsWith('/api/milestone-feedback/save'));
+  await weekly.getByRole('button',{name:'保存节点反馈'}).click();
+  assert.equal((await saved).status(),200);
+  await expect(weekly).toContainText('设备清单待确认');
+  await editor.getByRole('button',{name:'刷新数据',exact:true}).click();
+  await expect(editor.locator(`[data-hf-milestone-id="${weeklyId}"]`)).toContainText('设备清单待确认');
+  await expect(lead.locator('.plan-form-section').filter({has:lead.getByRole('heading',{name:'二、当月计划填报'})})).not.toContainText('弘坊本周施工图会签');
+
+  const beforeDialog=lead.waitForResponse(response=>response.url().endsWith('/api/completions/preview'));
+  await carry.getByRole('button',{name:'完成／延期申报'}).click();
+  const preview=await beforeDialog;
+  assert.equal(preview.status(),200);
+  await expect(lead.locator('#completion_request_type')).toHaveValue('completion');
+  await lead.locator('#completion_request_type').selectOption('extension');
+  await expect(lead.locator('#completion_requested_due')).toBeVisible();
+  await lead.keyboard.press('Escape');
+  const requested=await api(lead,'/api/completions/request',{source_key:`milestone:hf:${carryId}`,source_version:(await preview.json()).data.source_version,
+    request_type:'extension',requested_due:day(21),completion_note:'等待书面确认后完成'});
+  await api(ops,'/api/completions/review',{id:requested.id,expected_revision:requested.revision,decision:'approve',note:''});
+  await lead.reload();
+  await expect(carry).toContainText('延期已批准');
+  await expect(carry).toContainText(`执行期限 ${day(21)}`);
+  await expect(core.locator('[data-hf-milestone-group="carry"]')).toContainText('弘坊往期有效延期事项');
+  await expect(weekly).toContainText('已完成初审');
+  assert.equal((await fixture.admin.query("SELECT count(*)::int AS count FROM public.reports WHERE project_id='hf'")).rows[0].count,0);
+
+  await lead.setViewportSize({width:390,height:844});
+  await weekly.getByRole('button',{name:'修改反馈'}).click();
+  await expect(weekly.getByRole('textbox',{name:/本周进展/})).toHaveValue('已完成初审\n等待复核');
+  assert.ok(await lead.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
+  const artifacts='.local/weekly-collaboration-browser';await mkdir(artifacts,{recursive:true});
+  await weekly.screenshot({path:artifacts+'/hongfang-baseline-mobile.png'});
+  assert.deepEqual(errors,[]);
+});
+
 test('弘坊设计部两个实名会话合并同一单元格的中文改动并统一提交', { timeout: 120000 }, async t => {
   const fixture = await createFixture(t);
   const browser = await chromium.launch({ channel: 'msedge', headless: true });

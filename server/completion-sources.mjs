@@ -55,6 +55,15 @@ function result(parsed, snapshot, fields) {
   return { source_key: parsed.key, source_version: sourceVersion, project_id: parsed.projectId,
     kind: parsed.kind, ...fields, source_snapshot: business };
 }
+export function milestoneCompletionSource(row) {
+  const key = 'milestone:' + row.project_id + ':' + row.id;
+  // Module authorization uses biz_line without changing existing fingerprints.
+  const { done, biz_line, ...snapshot } = row;
+  return result({ key, projectId: row.project_id, kind: 'milestone' }, snapshot, {
+    title: '节点计划', what: row.name, due: row.forecast_date || row.plan_date || '',
+    source_id: row.id, milestone_done: done
+  });
+}
 function sourceFormat(value, path, what) {
   const delta = value?.v === 1 ? value.fields?.[path] : undefined;
   if (!delta) return {};
@@ -198,13 +207,12 @@ async function resolveBaseSource(client, user, sourceKey, { forOwnerId, cache } 
       ...sourceFormat(rich_text, 'what', row.what) });
   }
   if (parsed.kind === 'milestone') {
-    const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line FROM public.milestones WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
+    const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line,biz_line FROM public.milestones WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
     if (!row) missing();
-    if (owner.discipline && row.line !== owner.discipline) forbidden();
-    // Existing node visibility is project + discipline; owner_name is not an ACL.
-    const { done, ...snapshot } = row;
-    return result(parsed, snapshot, { title: '节点计划', what: row.name, due: row.forecast_date || row.plan_date || '',
-      source_id: row.id, milestone_done: done });
+    if (row.project_id === 'hf' && row.biz_line) {
+      if (!await ownsLine(row.biz_line)) forbidden();
+    } else if (owner.discipline && row.line !== owner.discipline) forbidden();
+    return milestoneCompletionSource(row);
   }
   if (parsed.kind === 'leader') {
     const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,period,kind,what,due,author_name,rich_text,owner_id FROM public.leader_notes WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
@@ -285,7 +293,7 @@ export async function preloadOperatorCompletionSources(client, user, rows, cache
     if (!relevant.length) continue;
     const ids = [...new Set(relevant.map(({ parsed }) => parsed.id))];
     const sql = {
-      milestone: 'SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line FROM public.milestones WHERE id=ANY($1::bigint[])',
+      milestone: 'SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line,biz_line FROM public.milestones WHERE id=ANY($1::bigint[])',
       leader: 'SELECT id::text AS id,project_id,period,kind,what,due,author_name,rich_text,owner_id FROM public.leader_notes WHERE id=ANY($1::uuid[])',
       meeting: 'SELECT id::text AS id,project_id,owner_id,owner_name,title,what,due::text AS due,rich_text FROM public.reporter_tasks WHERE id=ANY($1::uuid[])',
       report: 'SELECT id::text AS id,project_id,period,author_id,author_name,line,coord_items,biz,rich_text,report_scope_id,scope_project_ids FROM public.reports WHERE id=ANY($1::bigint[])',

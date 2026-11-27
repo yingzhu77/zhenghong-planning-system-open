@@ -345,6 +345,9 @@
 !/db/053-project-archive.sql
 !/db/054-project-archive-access.sql
 !/db/055-project-archive-duplicates.sql
+!/db/056-hongfang-milestone-feedback.sql
+!/server/milestone-feedback.mjs
+!/tests/milestone-feedback.test.mjs
 !/server/project-archive.mjs
 !/server/weekly-report-amendment.mjs
 !/tests/weekly-report-amendment.test.mjs

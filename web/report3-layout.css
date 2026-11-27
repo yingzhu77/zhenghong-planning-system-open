@@ -6,6 +6,10 @@
 [data-shared-rich-toolbar]{min-width:0}
 [data-shared-rich-editor] .rich-input[data-shared-rich="true"]{margin:0}
 .report3-monthly-wrap{container-type:inline-size}
+[data-hf-milestone-group]{margin-top:12px}
+[data-hf-milestone-table] td{overflow-wrap:anywhere;vertical-align:top}
+[data-hf-milestone-table] textarea{box-sizing:border-box;width:100%;min-width:0;resize:vertical;margin-top:4px}
+[data-hf-milestone-table] td[data-label="操作"] .btn{white-space:normal;margin-bottom:4px}
 .planning-shell .report3-monthly-table{width:100%;table-layout:fixed}
 .planning-shell .report3-monthly-table>thead>tr>th,.planning-shell .report3-monthly-table>tbody>tr>td{padding:9px 10px;vertical-align:middle;overflow-wrap:anywhere}
 .report3-monthly-table th,.filing-sequence,.filing-project,.filing-module,.filing-due,.filing-actual{text-align:center}

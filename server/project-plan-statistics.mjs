@@ -94,7 +94,7 @@ async function preloadSources(client, user, actor, requests, projects, nodes, ca
     // This is the established milestone source contract. Projection-only fields
     // such as discipline and biz_line must never invalidate an existing approval.
     const snapshot = Object.fromEntries(['id', 'project_id', 'name', 'plan_date', 'forecast_date', 'done', 'key_name', 'level', 'is_key',
-      'standard', 'owner_dept', 'owner_name', 'source', 'plan_version', 'note', 'line'].map(field => [field, node[field]]));
+      'standard', 'owner_dept', 'owner_name', 'source', 'plan_version', 'note', 'line', 'biz_line'].map(field => [field, node[field]]));
     cache.set('source:' + user.id + ':milestone:' + node.project_id + ':' + node.id, snapshot);
   }
   await preloadCompletionDeadlines(client, requests, cache);
