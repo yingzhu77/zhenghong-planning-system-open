@@ -148,6 +148,12 @@
       phases:(data.project_phases || []).filter(function(row){return row.project_id===pid;}),drawings:(data.project_drawings || []).filter(function(row){return row.project_id===pid;}),
       helpers:cfg.archiveHelpers});
   }
+  function overviewFields(pid){
+    if(!allowed() || !active('managementArchive'))return null;
+    var p=page('managementArchive');
+    if(p.project!==pid)return null;
+    return p.data?.archive?.project_master?.find(function(row){return row.project_id===pid;})?.fields || null;
+  }
   function html(route){
     if(!allowed() || !VIEWS[route] || !active(route))return '<div class="card empty">没有管理查看权限。</div>';
     var p=page(route),body=selectionRequired(route)?'':toolbar(route,p);
@@ -163,5 +169,5 @@
     }else if(!p.busy && !p.error)body+='<div class="card empty">尚未读取资料，请刷新。</div>';
     return '<div class="management-reader" data-management-view="'+esc(VIEWS[route])+'">'+body+'</div>';
   }
-  global.ManagementReader={configure:configure,reset:reset,load:load,html:html,project:project,month:month,projectId:projectId,projects:projects,refresh:refresh,more:more,archiveTab:archiveTab};
+  global.ManagementReader={configure:configure,reset:reset,load:load,html:html,project:project,month:month,projectId:projectId,projects:projects,refresh:refresh,more:more,archiveTab:archiveTab,overviewFields:overviewFields};
 })(window);

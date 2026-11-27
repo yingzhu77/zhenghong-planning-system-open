@@ -18,6 +18,14 @@ const itemColumns = `i.id,i.project_id,p.name AS project_name,i.title,i.category
 const duplicateMatch = `SELECT 1 FROM app_private.project_archive_items duplicate
   WHERE duplicate.duplicate_of=i.id AND duplicate.project_id=i.project_id`;
 const order = new Intl.Collator('zh-CN', { numeric: true });
+const categoriesByGroup = {
+  证照批文: ['施工许可', '工程规划许可', '用地规划许可', '预售许可', '不动产权证', '立项备案', '土地批复', '成交确认'],
+  规划设计: ['工程图纸', '图审', '人防', '消防审查', '红线图', '测绘', '岩土勘察'],
+  施工验收: ['竣工验收', '竣工备案', '开工通知', '施工合同', '监理'],
+  其他资料: []
+};
+const groupByCategory = new Map(Object.entries(categoriesByGroup).flatMap(([group, categories]) =>
+  [group, ...categories].map(category => [category, group])));
 let archiveFileJobs = 0;
 
 function requestObject(value, fields) {
@@ -56,7 +64,8 @@ function safeCoverage(value) {
 function publicItem(row) {
   return {
     id: row.id, project_id: row.project_id, project_name: row.project_name, title: row.title,
-    category: row.category, coverage: safeCoverage(row.coverage), credential_number: row.credential_number,
+    category: row.category, group: groupByCategory.get(row.category.trim()) || '其他资料',
+    coverage: safeCoverage(row.coverage), credential_number: row.credential_number,
     summary: row.summary, version: row.version, status: row.status,
     file_available: row.status === 'available', preview_available: row.status === 'available' && !row.download_only,
     redacted: row.file_variant === 'redacted'
@@ -74,15 +83,19 @@ function matchingCoverage(item, { phase, parcel }) {
 
 function catalog(rows, request, limit) {
   const phases = new Set(), parcels = new Set(), categories = new Set(), items = [];
+  const groupCounts = Object.fromEntries(Object.keys(categoriesByGroup).map(group => [group, 0]));
   const terms = normalize(request.q || '').split(' ').filter(Boolean);
   let truncated = false;
   for (const row of rows) {
     const item = publicItem(row);
+    const inGroup = !request.group || item.group === request.group;
     const coverage = matchingCoverage(item, request);
-    categories.add(item.category);
-    for (const range of item.coverage) {
-      if (range.phase) phases.add(range.phase);
-      if (range.parcel && (!request.phase || range.phase === request.phase)) parcels.add(range.parcel);
+    if (inGroup) {
+      categories.add(item.category);
+      for (const range of item.coverage) {
+        if (range.phase) phases.add(range.phase);
+        if (range.parcel && (!request.phase || range.phase === request.phase)) parcels.add(range.parcel);
+      }
     }
     if ((request.phase || request.parcel) && !coverage.length) continue;
     if (request.category && item.category !== request.category) continue;
@@ -92,11 +105,14 @@ function catalog(rows, request, limit) {
         ...scopes, ...(row.aliases || [])].filter(value => typeof value === 'string').map(normalize);
       if (!terms.every(term => approvedFields.some(field => field.includes(term)))) continue;
     }
+    groupCounts[item.group]++;
+    if (request.summaryOnly || !inGroup) continue;
     if (items.length < limit) items.push(item);
     else truncated = true;
   }
-  return { items, filters: { phases: [...phases].sort(order.compare), parcels: [...parcels].sort(order.compare),
-    categories: [...categories].sort(order.compare) }, truncated };
+  const filters = { phases: [...phases].sort(order.compare), parcels: [...parcels].sort(order.compare),
+    categories: [...categories].sort(order.compare) };
+  return { ...(!request.summaryOnly && { items }), group_counts: groupCounts, filters, truncated };
 }
 
 export async function listArchiveProjects(pool, user) {
@@ -104,13 +120,19 @@ export async function listArchiveProjects(pool, user) {
 }
 
 export async function listProjectArchive(pool, user, input, { search = false } = {}) {
-  const fields = ['project_id', 'q', 'phase', 'parcel', 'category'];
+  const fields = ['project_id', 'q', 'phase', 'parcel', 'category', 'group', 'summary_only'];
   requestObject(input, search ? fields : [...fields, 'id']);
   const projectId = requestText(input.project_id, '项目', { required: !search });
   const id = input.id === undefined ? null : archiveId(input.id);
+  const group = requestText(input.group, '资料分组');
+  if ((group && !Object.hasOwn(categoriesByGroup, group)) ||
+    (input.summary_only !== undefined && typeof input.summary_only !== 'boolean')) {
+    throw new HttpError(400, '资料分组或摘要格式不正确', 'invalid_archive_request');
+  }
   const request = {
     q: requestText(input.q, '搜索文字'), phase: requestText(input.phase, '分期'),
-    parcel: requestText(input.parcel, '地块'), category: requestText(input.category, '资料类别')
+    parcel: requestText(input.parcel, '地块'), category: requestText(input.category, '资料类别'),
+    group, summaryOnly: input.summary_only === true
   };
   return withIdentity(pool, user.id, async client => {
     if (projectId) {

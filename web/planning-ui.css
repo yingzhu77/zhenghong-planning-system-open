@@ -122,11 +122,41 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
 .project-materials-heading h2{margin:0}
 .project-materials-field{display:grid;gap:4px;max-width:100%}
 .project-materials-heading select{width:min(280px,100%);min-width:min(180px,100%);min-height:40px}
+.project-materials-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:4px 0 18px}
+.project-materials-project{min-width:0;max-width:min(65%,420px)}
+.project-materials-project select{min-height:41px;max-width:100%;width:auto;font-weight:600;color:#16395d}
+.project-materials-project h2{margin:0;font-size:22px;overflow-wrap:anywhere}
 .project-materials-sections{display:grid;gap:20px;min-width:0}
+.material-two-columns{grid-template-columns:minmax(0,43fr) minmax(0,57fr)}
 .project-materials-sections>section{min-width:0}
-.project-materials-section-title{margin:0 0 12px;font-size:20px}
+.project-materials-section-title{margin:0 0 15px;padding:0 110px 14px 0;border-bottom:1px solid #dfe7f1;font-size:20px}
+.planning-shell .project-materials-sections>.material-overview{position:relative;box-sizing:border-box;margin-bottom:0}
+.material-overview>details>summary{position:absolute;top:22px;right:22px;color:#1b5798;cursor:pointer;font-size:14px}
+.material-overview>details[open]{margin-top:15px;padding-top:14px;border-top:1px solid #dfe7f1}
+.material-overview-preview .pk-kpis{gap:0;margin:0 0 16px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.material-overview-preview .pk-kpis article{border:0;border-radius:0;padding:4px 12px}
+.material-overview-preview .pk-kpis article:first-child{padding-left:0}
+.material-overview-preview .pk-kpis article+article{border-left:1px solid #dfe7f1}
+.material-overview-preview .pk-kpis strong{font-size:clamp(16px,1.4vw,24px);color:#173755}
+.material-overview-plan{border-top:1px solid #dfe7f1;padding-top:12px}
+.material-overview-plan .pk-panel-heading{margin-bottom:8px}
+.material-overview-plan h3{margin:0;font-size:15px}
+.material-overview-plan img{width:100%;background:#f4f6f9;border-radius:6px}
+.material-overview-plan .pk-empty{min-height:0;padding:18px 12px}
+.material-overview .pk-title{justify-content:flex-end;margin:0 0 10px}
+.material-overview .pk-search-panel{padding:12px;margin-bottom:12px;border-radius:8px;background:#edf3fa;color:#264763;box-shadow:none}
+.material-overview .pk-search-panel>label,.material-overview .pk-filters label,.material-overview .pk-filters>span{color:#3a5877}
+.material-overview .pk-filters select{color:#274b70;background:#fff;border-color:#c4d3e4}
+#project-materials-archive>.project-archive{box-sizing:border-box;min-height:100%;margin-bottom:0}
+#project-materials-library:not([hidden]){margin-top:20px;scroll-margin-top:16px}
 .project-materials-sections .reporter-archive-toolbar:empty{display:none}
 .project-materials-sections .archive-entry[tabindex]{scroll-margin-top:16px}
+@media(max-width:880px){.material-two-columns{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:650px){
+  .project-materials-bar{margin-bottom:12px}
+  .material-overview>details>summary{top:16px;right:15px}
+  .material-overview-preview .pk-kpis article{padding-inline:7px}
+}
 .project-plan table{min-width:780px}
 .project-plan th:first-child{min-width:10rem}
 .project-plan td:last-child button{white-space:nowrap}

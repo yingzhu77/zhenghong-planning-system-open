@@ -1307,27 +1307,43 @@
     if(!target?.project && !projects.some(function(p){return p.id===state.project;})){
       state.project=projects.find(function(p){return p.id===S.pmProject;})?.id || projects[0]?.id || '';
     }
+    if(state.sharing!==state.project)state.sharing='';
+    if(state.overview!==state.project)state.overview='';
     if(plan)S.view=materialRoute('mline',state.project) || 'mline';
     else S.archiveTarget={project:state.project,item:target?.item || ''};
   }
-  function materialHeader(plan) {
+  function materialHeader(plan, library) {
     var state=S.materials, pid=state.project, projects=materialProjects(plan);
-    return '<section class="card project-materials"><div class="project-materials-heading"><h2>'+(plan?'项目计划':'项目资料')+'</h2>'
-      +(projects.length?'<div class="project-materials-field"><label for="project-materials-project">项目</label><select id="project-materials-project" onchange="App.materialProject(this.value)">'
-        +(!projects.some(function(p){return p.id===pid;})?'<option value="">选择项目</option>':'')
-        +projects.map(function(p){return '<option value="'+esc(p.id)+'"'+(p.id===pid?' selected':'')+'>'+esc(p.name)+'</option>';}).join('')+'</select></div>':'')
-      +'</div>'+state.errors.map(function(error){return '<p class="notice err" role="alert">'+esc(error)+'</p>';}).join('')+'</section>';
+    var selected=projects.find(function(p){return p.id===pid;});
+    var picker=projects.length?'<select id="project-materials-project" aria-label="项目" onchange="App.materialProject(this.value)">'
+      +(selected?'':'<option value="">选择项目</option>')
+      +projects.map(function(p){return '<option value="'+esc(p.id)+'"'+(p.id===pid?' selected':'')+'>'+esc(p.name)+'</option>';}).join('')+'</select>':'';
+    var errors=state.errors.map(function(error){return '<p class="notice err" role="alert">'+esc(error)+'</p>';}).join('');
+    if(plan)return '<section class="card project-materials"><div class="project-materials-heading"><h2>项目计划</h2>'
+      +(picker?'<div class="project-materials-field"><label for="project-materials-project">项目</label>'+picker+'</div>':'')+'</div>'+errors+'</section>';
+    return '<div class="project-materials-bar"><div class="project-materials-project">'
+      +(projects.length===1 && selected?'<h2 data-current-material-project>'+esc(selected.name)+'</h2>':picker)
+      +'</div>'+(library?'<button id="project-materials-sharing-toggle" class="btn ghost" type="button" aria-controls="project-materials-library" aria-expanded="'
+        +(state.sharing===pid)+'" onclick="App.toggleMaterialSharing(this)">资料共享</button>':'')+'</div>'+errors;
   }
   function viewProjectMaterials() {
     var pid=S.materials.project, overview=materialRoute('master',pid), archive=materialRoute('projectArchive',pid), library=materialRoute('library',pid);
-    var body='';
-    if(overview)body+='<section id="project-materials-overview" aria-labelledby="project-materials-overview-title"><h2 id="project-materials-overview-title" class="project-materials-section-title">项目概况</h2>'
-      +(overview==='master'?viewMaster(pid,true):window.ManagementReader?.html('managementArchive') || '')+'</section>';
-    if(archive || pid && !materialProjects().some(function(p){return p.id===pid;}) || S.archiveTarget?.item){
-      body+='<section id="project-materials-archive" aria-label="项目档案">'+(window.ProjectArchive?.html() || '')+'</section>';
+    var showArchive=archive || pid && !materialProjects().some(function(p){return p.id===pid;}) || S.archiveTarget?.item;
+    var body='', sharing=library && S.materials.sharing===pid;
+    if(overview){
+      var fields=overview==='master'?masterFields(pid):window.ManagementReader?.overviewFields?.(pid);
+      var details=overview==='master'?viewMaster(pid,true):window.ManagementReader?.html('managementArchive') || '';
+      var preview=window.ZHProjectKnowledge?.compactOverview?.(fields || {},pid) || '';
+      body+='<section id="project-materials-overview" class="card material-overview" aria-labelledby="project-materials-overview-title"><h2 id="project-materials-overview-title" class="project-materials-section-title">项目概况</h2>'
+        +preview+'<details data-material-overview-project="'+esc(pid)+'" ontoggle="App.materialOverviewToggle(this)"'
+        +(S.materials.overview===pid?' open':'')+'><summary>方案详情</summary>'+details+'</details></section>';
     }
-    if(library)body+='<section id="project-materials-library" aria-label="资料共享">'+(window.ProjectLibrary?.html(pid) || '')+'</section>';
-    return materialHeader(false)+(body?'<div class="project-materials-sections">'+body+'</div>':'<div class="card empty">没有可查看的项目资料。</div>');
+    if(showArchive)body+='<section id="project-materials-archive" aria-label="项目档案">'+(window.ProjectArchive?.html() || '')+'</section>';
+    return materialHeader(false,library)+(archive?window.ProjectArchive?.searchHtml() || '':'')
+      +(body?'<div class="project-materials-sections'+(overview && showArchive?' material-two-columns':'')+'">'+body+'</div>'
+        :library?'':'<div class="card empty">没有可查看的项目资料。</div>')
+      +(library?'<section id="project-materials-library" aria-label="资料共享"'+(sharing?'':' hidden')+'>'
+        +(sharing?window.ProjectLibrary?.html(pid) || '':'')+'</section>':'');
   }
   function repaintMaterialSection(id,html) {
     var section=document.getElementById(id);
@@ -1526,10 +1542,11 @@
     if(window.ProjectLibrary)window.ProjectLibrary.configure({S:S,esc:esc,request:reporterRequest,toast:toast,
       render:function(){repaintMaterialSection('project-materials-library',function(){return window.ProjectLibrary.html(S.materials.project);});},
       readOnly:function(){return materialRoute('library',S.materials.project)==='managementLibrary';},
-      projectId:function(){return S.view==='projectArchive' && materialRoute('library',S.materials.project)?S.materials.project:null;}});
+      projectId:function(){return S.view==='projectArchive' && S.materials.sharing===S.materials.project && materialRoute('library',S.materials.project)?S.materials.project:null;}});
     if(window.ProjectArchive)window.ProjectArchive.configure({S:S,esc:esc,request:reporterRequest,
       render:function(){repaintMaterialSection('project-materials-archive',function(){return window.ProjectArchive.html();});},
       projects:function(){return S.materials.archive;},
+      knownProject:function(pid){return materialProjects().some(function(project){return project.id===pid;});},
       open:App.openArchiveProject,href:projectArchiveHref});
     if(window.MonthlyPlans)window.MonthlyPlans.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},toast:toast,canUseResidentialLine:canReportResidentialLine,
       canUseBusinessLine:canReportBizLine,
@@ -5555,6 +5572,20 @@
       if(!plan && !isProjectArchiveView(S.view) || !materialProjects(plan).some(function(p){return p.id===pid;}))return;
       return App.view(plan?'mline':'projectArchive',{project:'',item:''},pid);
     },
+    materialOverviewToggle: function(details) {
+      if(details.isConnected && S.view==='projectArchive' && details.dataset.materialOverviewProject===S.materials.project)
+        S.materials.overview=details.open?S.materials.project:'';
+    },
+    toggleMaterialSharing: function(button) {
+      var pid=S.materials.project, panel=document.getElementById('project-materials-library');
+      if(S.view!=='projectArchive' || !panel || !materialRoute('library',pid))return;
+      var open=S.materials.sharing!==pid;
+      S.materials.sharing=open?pid:'';
+      button.setAttribute('aria-expanded',String(open));
+      panel.hidden=!open;
+      panel.innerHTML=open?window.ProjectLibrary?.html(pid) || '':'';
+      if(open)panel.scrollIntoView({block:'nearest'});
+    },
     openProjectMaterials: function(pid) {
       return App.view('projectArchive',{project:'',item:''},pid);
     },
@@ -5584,6 +5615,10 @@
       if(isProjectPlanView(v) && !canUseProjectPlan())return;
       if((isProjectArchiveView(v) || S.archiveOnly || S.profile?.role==='viewer') && (!S.profile || !planningNavItems().some(function(item){return item.k===v;})))return;
       function updateView(target) {
+        if(target!=='projectArchive' || materialProject && materialProject!==S.materials.project){
+          S.materials.sharing='';
+          S.materials.overview='';
+        }
         if(target==='projectArchive')S.archiveTarget=archiveTarget || null;
         if(materialProject)S.materials.project=materialProject;
         S.view=target;
@@ -5657,7 +5692,7 @@
         if(S.view==='mline' && S.profile.role==='pm')App.mlineCapture();
         captureAdminArchive();
         await showPage(false,true);
-        if(S.view==='projectArchive' && materialRoute('library',S.materials.project))await window.ProjectLibrary?.reload();
+        if(S.view==='projectArchive' && S.materials.sharing===S.materials.project && materialRoute('library',S.materials.project))await window.ProjectLibrary?.reload();
         return;
       }
       if(S.profile?.role==='viewer' && S.profile.viewer_access==='materials'){

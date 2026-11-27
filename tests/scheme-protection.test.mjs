@@ -172,22 +172,33 @@ test('actual Edge archive navigation reads only key excerpts and the registered 
   await page.locator('.planning-mainnav .planning-primary-trigger', { hasText: /^项目资料$/ }).click();
   await page.locator('[aria-label="项目资料子菜单"]').getByRole('button', { name: '项目资料', exact: true }).click();
   await page.locator('#project-materials-project').selectOption(pid);
+  await expect(page.locator('.project-knowledge')).toBeHidden();
+  const compact = page.locator('#project-materials-overview .material-overview-preview');
+  await expect(compact).toContainText('1000');
+  const image = compact.locator('.pk-plan img');
+  await expect(image).toHaveAttribute('src', '/api/scheme-previews/' + pid + '/' + f.sha + '.webp');
+  await expect(image).toBeVisible(); assert.equal(await image.evaluate(image => image.complete && image.naturalWidth > 0), true);
+  await page.locator('#project-materials-overview').getByText('方案详情', { exact: true }).click();
   try { await expect(page.locator('.project-knowledge')).toBeVisible(); }
   catch (error) {
     const diagnostic = path.resolve('.local/scheme-protection-20261105/http-edge'); await mkdir(diagnostic, { recursive: true });
     await writeFile(path.join(diagnostic, 'entry-failure.json'), JSON.stringify({ body: await page.locator('body').innerText(), errors, requested, responses: await Promise.all(jsonReads) }, null, 2));
     throw error;
   }
-  const image = page.locator('.pk-plan img'); await expect(image).toHaveAttribute('src', '/api/scheme-previews/' + pid + '/' + f.sha + '.webp');
-  await expect(image).toBeVisible(); assert.equal(await image.evaluate(image => image.complete && image.naturalWidth > 0), true);
-  await expect(page.locator('.project-knowledge')).toContainText('1000'); await expect(page.getByRole('button', { name: '原文检索', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '原文检索', exact: true })).toHaveCount(0);
   assert.equal(await page.locator('.project-knowledge a[href]').count(), 0);
   const artifacts = path.resolve('.local/scheme-protection-20261105/http-edge'); await mkdir(artifacts, { recursive: true });
   await page.screenshot({ path: path.join(artifacts, 'key-excerpts-1440.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 }); assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: path.join(artifacts, 'key-excerpts-390.png'), fullPage: true });
+  await page.locator('#pk-query').fill('总建筑面积');
+  await expect(page.locator('.pk-result')).toContainText('1000');
   await page.locator('.pk-title').getByRole('button', { name: /档案/ }).click(); await expect(page.locator('.reporter-archive')).toBeVisible();
   await page.getByRole('button', { name: '项目总图', exact: true }).click();
+  const save = page.locator('#project-materials-overview').getByRole('button', { name: '保存当前分类', exact: true });
+  await page.locator('[data-aa-field="current_version"]').fill('匿名版式核对');
+  await save.click();
+  await expect.poll(async () => (await f.admin.query('SELECT fields FROM public.project_master WHERE project_id=$1', [pid])).rows[0].fields.current_version).toBe('匿名版式核对');
   assert.equal(await page.locator('a[href]').evaluateAll(links => links.some(link => /scheme-source\.pdf|scheme-full-page\.png/.test(link.href))), false);
   assert.equal(requested.some(name => name === '/api/files/' + original || name === '/api/files/' + oldPreview), false);
   assert.ok(requested.includes('/api/scheme-previews/' + pid + '/' + f.sha + '.webp'));

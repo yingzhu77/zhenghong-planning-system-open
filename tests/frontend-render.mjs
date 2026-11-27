@@ -239,7 +239,7 @@ function run(role, options = {}) {
       if(url.startsWith('/api/monthly-summaries?month=') || ['/api/commercial-module-grants','/api/project-reporting-grants','/api/personnel-directory'].includes(url))return {ok:true,json:async()=>({data:[]})};
       if(url==='/api/personnel-admin-access')return {ok:true,json:async()=>({data:{projects:[]}})};
       if(url==='/api/project-archive/projects')return {ok:true,json:async()=>({data:role==='president' || role==='ops' ? DB.projects : DB.projects.filter(project=>DB.project_members.some(member=>member.user_id===uid && member.project_id===project.id))})};
-      if(url==='/api/project-archive/list')return {ok:true,json:async()=>({data:{items:[],filters:{}}})};
+      if(url==='/api/project-archive/list')return {ok:true,json:async()=>({data:{filters:{},group_counts:{证照批文:0,规划设计:0,施工验收:0,其他资料:0}}})};
       if(url==='/api/project-library/list')return {ok:true,json:async()=>({data:{items:[]}})};
       const tables = { '/api/report-scopes/list': 'report_scopes', '/api/monthly-plans/list': 'monthly_plans',
         '/api/reporter-tasks/list': 'reporter_tasks', '/api/coordination-tasks/list': 'coordination_tasks', '/api/completions/list': 'completion_requests',
@@ -396,8 +396,9 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(html, 'planning-project-jump') && has(html, '查看项目详情'), '统计分析应保留原详情跳转');
     await App.section('projects'); html = root.innerHTML;
     ok(navLabels(html, ['项目资料', '项目计划'], '项目资料子菜单') && has(main(html), 'id="project-materials-project"'), '项目资料下拉应提供资料和计划两个入口');
-    ok(['overview','archive','library'].every(section=>has(main(html), 'id="project-materials-'+section+'"')), '概况、档案和共享需在同一项目资料页显示');
-    ok(!has(nav(html), '资料搜索'), '资料搜索应位于档案区块');
+    ok(['overview','archive','search','sharing-toggle'].every(section=>has(main(html), 'id="project-materials-'+section+'"')), '同页展示概况、档案、顶部搜索及共享入口');
+    ok(has(main(html), 'data-archive-group="证照批文"') && !has(main(html), 'class="archive-table"'), '档案默认展示分类统计');
+    ok(!requests.includes('/api/project-library/list') && !has(nav(html), '资料搜索'), '共享默认不请求，档案搜索放在项目资料页顶部');
     noCameraUi(html, '运营项目资料');
     await App.section('settings'); html = root.innerHTML;
     ok(navLabels(html, ['节点归属设置', '成员与权限', '汇报专业设置', '周报协同设置'], '子导航') && has(main(html), 'App.lineSaveAll'), '系统设置应包含原有设置、汇报专业及周报协同入口');

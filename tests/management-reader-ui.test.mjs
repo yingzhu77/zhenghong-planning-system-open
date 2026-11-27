@@ -130,10 +130,12 @@ test('PM capability keeps personal arrays, reporting scope and own library while
     assert.deepEqual(await page.evaluate(()=>window.managementAudit.getDataState().reports),{revision:7,ready:true,error:null});
     await openMaterials(page);
     const project=page.locator('#project-materials-project'),overview=page.locator('#project-materials-overview'),library=page.locator('#project-materials-library');
+    const sharing=page.locator('#project-materials-sharing-toggle');
     await expect(project.locator('option[value="other"]')).toHaveCount(1);
     await expect(overview).toBeVisible();
     await page.evaluate(()=>{const S=window.managementAudit.S;window.personalSnapshot=JSON.stringify([S.projects,S.pms,S.reports,S.reportScopes,S.reporterTasks,S.coordinationTasks,S.completions,S.pmProject,S.pmPeriod,S.pmLine]);});
     await project.selectOption('other');
+    await overview.getByText('方案详情',{exact:true}).click();
     const construction=overview.getByRole('navigation',{name:'项目资料分类'}).getByRole('button',{name:'产品建设标准',exact:true});
     await expect(construction).toBeVisible();
     await expect(project).toHaveCount(1);
@@ -142,6 +144,8 @@ test('PM capability keeps personal arrays, reporting scope and own library while
     assert.equal(await page.evaluate(()=>window.managementAudit.S.reporterArchiveTab),'planning');
     assert.equal(managementCalls(h).at(-1).body.project_id,'other');
     await page.screenshot({path:path.join(artifacts,'pm-readonly-archive.png'),fullPage:true});
+    assert.ok(!h.calls.some(call=>call.path==='/api/project-library/list'));
+    await sharing.click();
     await expect(library.getByRole('button',{name:'水印下载',exact:true})).toBeDisabled();
     await expect(page.locator('.library-upload,.library-password-admin,[onclick*="ProjectLibrary.version"],[onclick*="ProjectLibrary.withdraw"],[onclick*="false,true"]')).toHaveCount(0);
     await expect(project).toHaveValue('other');await expect(page.locator('.library-table')).toContainText('匿名资料');
@@ -150,7 +154,8 @@ test('PM capability keeps personal arrays, reporting scope and own library while
     await page.getByLabel('项目下载口令').fill('isolated-library-123');await page.getByRole('button',{name:'验证后预览／下载',exact:true}).click();
     assert.ok(h.calls.some(x=>x.path==='/api/project-library/unlock' && x.body.project_id==='other'));
     assert.equal(await page.evaluate(()=>{const S=window.managementAudit.S;return JSON.stringify([S.projects,S.pms,S.reports,S.reportScopes,S.reporterTasks,S.coordinationTasks,S.completions,S.pmProject,S.pmPeriod,S.pmLine])===window.personalSnapshot;}),true);
-    await project.selectOption('own');await expect(page.locator('.library-upload')).toBeVisible();
+    await project.selectOption('own');await expect(library).toBeHidden();
+    await sharing.click();await expect(library.locator('.library-upload')).toBeVisible();
     await expect(project).toHaveValue('own');
     assert.equal(await page.evaluate(()=>window.managementAudit.S.pmProject),'own');
     assert.ok(managementCalls(h).some(x=>x.body.view==='projects'));assert.deepEqual(h.errors,[]);

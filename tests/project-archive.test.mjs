@@ -257,3 +257,41 @@ test('archive duplicates preserve same-project links and OFD originals remain do
   assert.equal(downloaded.headers.get('content-type'), 'application/ofd');
   assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), container);
 });
+
+test('archive group summaries count canonical authorized entries beyond the list limit', { timeout: 45000 }, async t => {
+  const { ids, admin, request, login, data } = await fixture(t);
+  const [resident, commercial] = await Promise.all([login('demo-pm-res'), login('demo-pm-com')]);
+  const construction = await addItem(admin, { project: 'demo-res', title: '住宅竣工备案', category: '竣工备案', status: 'missing_original' });
+  const alias = await addItem(admin, { project: 'demo-res', title: '旧施工证索引', category: '未识别类别', status: 'missing_original' });
+  await admin.query('UPDATE app_private.project_archive_items SET duplicate_of=$2 WHERE id=$1', [alias, ids.res]);
+  await admin.query(`INSERT INTO app_private.project_archive_items (id,project_id,title,category,status)
+    SELECT gen_random_uuid(),'demo-res','匿名图纸 '||n,'工程图纸','missing_original' FROM generate_series(1,1002) AS n`);
+
+  const project_id = 'demo-res';
+  const counts = { 证照批文: 1, 规划设计: 1002, 施工验收: 1, 其他资料: 1 };
+  const summary = await data(`${api}/list`, resident, { project_id, summary_only: true });
+  assert.deepEqual(summary.group_counts, counts);
+  assert.equal(summary.truncated, false);
+  assert.equal(Object.hasOwn(summary, 'items'), false);
+  assert.ok(summary.filters.categories.includes('工程图纸'));
+  assert.equal((await request(`${api}/list`, commercial, { project_id, summary_only: true })).status, 403);
+  assert.equal((await request(`${api}/list`, null, { project_id, summary_only: true })).status, 401);
+  assert.equal((await request(`${api}/list`, resident, { project_id, summary_only: 'true' })).status, 400);
+  assert.equal((await request(`${api}/list`, resident, { project_id, group: '未知分组' })).status, 400);
+
+  const drawings = await data(`${api}/list`, resident, { project_id, group: '规划设计' });
+  assert.equal(drawings.items.length, 1000);
+  assert.ok(drawings.truncated);
+  assert.ok(drawings.items.every(item => item.group === '规划设计' && item.category === '工程图纸'));
+  assert.deepEqual(drawings.group_counts, counts);
+  const filtered = await data(`${api}/list`, resident, { project_id, group: '施工验收', category: '竣工备案' });
+  assert.deepEqual(filtered.items.map(item => [item.id, item.group]), [[construction, '施工验收']]);
+  assert.deepEqual(filtered.group_counts, { 证照批文: 0, 规划设计: 0, 施工验收: 1, 其他资料: 0 });
+  const other = await data(`${api}/list`, resident, { project_id, group: '其他资料' });
+  assert.deepEqual(other.items.map(item => [item.id, item.category, item.status]), [[ids.pending, '合同', 'pending_redaction']]);
+  for (const [route, params] of [['list', { project_id, id: alias }], ['search', { q: '旧施工证索引' }]]) {
+    const result = await data(`${api}/${route}`, resident, params);
+    assert.deepEqual(result.items.map(item => [item.id, item.group]), [[ids.res, '证照批文']]);
+    assert.deepEqual(result.group_counts, { 证照批文: 1, 规划设计: 0, 施工验收: 0, 其他资料: 0 });
+  }
+});
