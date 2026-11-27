@@ -22,13 +22,16 @@ test('ordinary snapshots and existing collaborative rooms share only authorized 
       [user.id,line?'pm':'ops',line?project:null,line]);
     if (line) await admin.query("INSERT INTO public.project_members(project_id,user_id,role_in_project) VALUES($1,$2,'pm')",[project,user.id]);
   }
-  const {week}=(await admin.query("SELECT date_trunc('week',now() AT TIME ZONE 'Asia/Shanghai')::date::text AS week")).rows[0];
+  const {week,today}=(await admin.query("SELECT date_trunc('week',now() AT TIME ZONE 'Asia/Shanghai')::date::text AS week,(now() AT TIME ZONE 'Asia/Shanghai')::date::text AS today")).rows[0];
   const context={project_id:project,report_scope_id:null,week}, ordinary={...context,line:'工程'}, room={...context,line:'成本'};
   const read=(who=viewer)=>liveReferences(pool,who,context,collab);
   const body={...ordinary,expected_revision:0,items:[{name:'验收',prog:'已测量',blocker:'待签字'}],
     nodes:[{name:'手填节点',prog:'核量'}],coord_items:[{who:'设计组',what:'核对初稿'}],handover:[{what:'移交手册',to:'设计组'}],
     followups:[{what:'签收清单',progress:'办理中'}],rich_text:{v:1,fields:{'biz.items.0.prog':{ops:[{insert:'已测量',attributes:{bold:true}}]}}}};
-  await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,is_key,discipline) VALUES($1,'工程本周基准',$2,true,'工程'),($1,'成本本周基准',$2,true,'成本'),($1,'非关键节点',$2,false,'工程')",[project,week]);
+  await admin.query(`INSERT INTO public.milestones(project_id,name,plan_date,is_key,discipline)
+    VALUES($1,'工程本周基准',$2::date,true,'工程'),($1,'成本本周基准',$2::date,true,'成本'),
+      ($1,'非关键节点',$2::date+12,false,'工程'),($1,'跨周工程节点',$2::date+12,true,'工程'),
+      ($1,'下月同日节点',$2::date+interval '1 month',true,'工程')`,[project,today]);
   assert.equal((await referenceState(pool,actor,ordinary)).revision,0);
   const first=await saveReference(pool,actor,body);assert.equal(first.revision,1);
   assert.equal((await saveReference(pool,actor,body)).revision,1);
@@ -40,7 +43,8 @@ test('ordinary snapshots and existing collaborative rooms share only authorized 
   assert.equal(list.length,1); assert.equal(list[0].reference_status,'draft');
   assert.deepEqual(list[0].biz.items,body.items); assert.deepEqual(list[0].rich_text,body.rich_text);
   assert.deepEqual(list[0].coord_items,body.coord_items);assert.deepEqual(list[0].biz.followups,body.followups);
-  assert.deepEqual(list[0].baseline_nodes.map(node=>node.name),['工程本周基准']);
+  assert.equal(list[0].baseline_window.start,today);
+  assert.deepEqual(list[0].baseline_nodes.map(node=>node.name),['工程本周基准','跨周工程节点']);
   const cleared=await saveReference(pool,actor,{...ordinary,expected_revision:first.revision,items:[{project_id:project,name:' '}]});
   assert.deepEqual((await read()).rows,[]);
   await saveReference(pool,actor,{...body,expected_revision:cleared.revision});

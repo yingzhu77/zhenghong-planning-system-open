@@ -131,15 +131,22 @@
     return esc(String(row.source_author || '').trim() || '未记录提出人')
       +(details.length?'<small>'+esc(details.join(' · '))+'</small>':'');
   }
-  function hongfangNodes(model,start,reference){
+  function projectionWindow(model,projectId,week) {
+    return global.PlanningWindows.rollingReportWindow(week,(model.reports || []).filter(function(report){
+      return (report.project_id===projectId || report.scope_project_ids?.includes(projectId))
+        && (!model.target.line || report.line===model.target.line || model.target.type==='res');
+    }));
+  }
+  function hongfangNodes(model,range,reference,summaryMonth){
     var selection=model.target;
     if(!selection.projectIds.includes('hf') || !['all','nodes','monthly'].includes(selection.section))return '';
-    var windows=global.PlanningWindows,range=windows.windowFor(start,'month'),feedback=model.hongfangFeedback,today=windows.todayShanghai(),monthly=selection.section==='monthly';
+    var windows=global.PlanningWindows,feedback=model.hongfangFeedback,today=windows.todayShanghai(),monthly=selection.section==='monthly';
+    var feedbackRange=monthly?windows.windowFor(summaryMonth+'-01','month'):null;
     var groups=windows.hongfangMilestones(model.nodes,feedback?.statuses,selection.line,range);
     var feedbackByNode=new Map(),seen=new Set();
     var candidates=(feedback?.rows || []).concat(monthly?feedback?.recent || []:[]);
     for(var row of candidates){
-      if(monthly && (row.week<windows.monday(range.start) || row.week>windows.monday(range.end)))continue;
+      if(monthly && (row.week<windows.monday(feedbackRange.start) || row.week>windows.monday(feedbackRange.end)))continue;
       var id=String(row.milestone_id);
       var author=JSON.stringify([id,row.author_id]);
       if(seen.has(author))continue;
@@ -162,7 +169,7 @@
       return '<div data-hf-projection-group="'+key+'"><h4>'+title+'（'+entries.length+'）</h4>'
         +table(['专业','基准节点','计划完成日','预计完成日','执行状态',monthly?'最新进展':'当周进展',monthly?'最新卡点':'当周卡点'],rendered)+'</div>';
     }
-    return '<div data-hf-projection><h3>'+esc(projectName(model,'hf'))+'核心节点</h3><p class="muted">计划日期 '+esc(range.start+' 至 '+range.end)
+    return '<div data-hf-projection><h3>'+esc(projectName(model,'hf'))+'</h3><p class="muted">计划日期 '+esc(range.start+' 至 '+range.end)
       +(monthly?' · 月内最新反馈':' · 反馈周 '+esc(reference+' 至 '+windows.addDays(reference,6)))+'</p>'
       +(feedback?.error?'<p class="meeting-data-issue" role="alert">节点状态与反馈读取失败：'+esc(feedback.error)+'</p>':'')
       +(groups.missingDate?'<p class="muted">另有 '+groups.missingDate+' 项缺有效计划日期。</p>':'')
@@ -200,11 +207,13 @@
     if(!monthly && selection.type==='com')periodLabel=monthLabel(selectedMonths.summary)+' · '+periodLabel;
     var head='<header class="meeting-topic"><span class="meeting-eyebrow">'+esc(heading)+'</span><h1>'+esc(title)+'</h1><p>'+(model.task?'保存时间：'+esc(model.task.updated_at?new Date(model.task.updated_at).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'未记录'):esc(periodLabel)+(selection.line?' · '+esc(selection.line==='__unassigned__'?'未归专业':selection.line):''))+'</p></header>';
     if(model.task){var task=model.task;return head+'<section class="meeting-section meeting-arrangement"><h2>'+esc(task.title || '领导工作安排')+'</h2><div class="meeting-arrangement-body">'+rich(task,'what')+'</div><dl><dt>提出领导</dt><dd>'+esc(task.proposer_name || '未记录')+'</dd><dt>责任人</dt><dd>'+esc(task.owner_name || '未记录')+'</dd><dt>完成时间</dt><dd>'+esc(task.due || '未设置')+'</dd></dl><p class="meeting-saved">已保存到系统，按原待办流程办理</p></section>';}
-    var window=global.PlanningWindows.windowFor(selection.type==='com' && !monthly?selectedMonths.summary+'-01':selectedStart,'month'),nodes=[];
-    model.projects.filter(function(project){return project.id!=='hf';}).forEach(function(project){global.PlanningWindows.scopedMilestones(model.nodes,{projectId:project.id,commercial:selection.type==='com',bizLine:selection.line,discipline:selection.line,allScopes:!selection.line,keyOnly:false,includeUnassigned:!selection.line || selection.line==='__unassigned__',window:window}).forEach(function(node){
-      nodes.push([esc(project.name)+'<small>'+esc(node.biz_line || node.discipline || '未分配')+'</small>',rich(node,'name'),esc(node.plan_date || '未设置'),esc(node.forecast_date || node.plan_date || '未设置')]);
+    var nodes=[];
+    model.projects.filter(function(project){return project.id!=='hf';}).forEach(function(project){
+      var range=projectionWindow(model,project.id,selectedStart);
+      global.PlanningWindows.scopedMilestones(model.nodes,{projectId:project.id,commercial:selection.type==='com',bizLine:selection.line,discipline:selection.line,allScopes:!selection.line,keyOnly:false,includeUnassigned:!selection.line || selection.line==='__unassigned__',window:range}).forEach(function(node){
+      nodes.push([esc(project.name)+'<small>'+esc(node.biz_line || node.discipline || '未分配')+'</small><small>'+esc(range.start+' 至 '+range.end)+'</small>',rich(node,'name'),esc(node.plan_date || '未设置'),esc(node.forecast_date || node.plan_date || '未设置')]);
     });});
-    var hongfang=hongfangNodes(model,monthly?selectedMonths.summary+'-01':selectedStart,selectedStart);
+    var hongfang=hongfangNodes(model,projectionWindow(model,'hf',selectedStart),selectedStart,selectedMonths.summary);
     var plans=[],coords=[],followups=[],legacy=[],issues=[];
     planReports.forEach(function(report){
       function sourceFor(row,ownerName){
@@ -269,11 +278,11 @@
       });
       var currentFollowups=selection.type==='res' && followups.length
         ?'<section class="meeting-section" data-projection-section="followups"><h2>待处理事项清单</h2><p class="muted">报告周期：'+esc(selection.period)+'</p>'+followupTable+'</section>':'';
-      return head+'<div class="meeting-month-stack">'+(hongfang?'<section class="meeting-section" data-projection-section="monthly-nodes"><h2>一、核心节点</h2>'+hongfang+'</section>':'')
+      return head+'<div class="meeting-month-stack">'+(hongfang?'<section class="meeting-section" data-projection-section="monthly-nodes"><h2>一、项目全景计划滚动节点计划</h2>'+hongfang+'</section>':'')
         +'<section class="meeting-section" data-projection-section="monthly-summary"><h2>'+esc(monthLabel(selectedMonths.summary))+'工作总结</h2>'+summaryContent+'</section><section class="meeting-section" data-projection-section="monthly-plans"><h2>'+esc(monthLabel(selectedMonths.plan))+'工作计划</h2>'+(monthlyPlans.join('') || '<p class="meeting-empty">所选月份和专业暂无已确认月计划。</p>')+'</section>'+currentFollowups+'</div>';
     }
     var hasSummaries=model.monthlySummaryError || summaryRows.length;
-    var body=(nodes.length || hongfang || selection.section!=='all'?section('nodes','一、核心节点',(nodes.length || !hongfang?table(['实际项目／专业','节点','原计划完成日','预计完成日'],nodes):'')+hongfang,selection):'')
+    var body=(nodes.length || hongfang || selection.section!=='all'?section('nodes','一、项目全景计划滚动节点计划',(nodes.length || !hongfang?table(['实际项目／专业','节点','原计划完成日','预计完成日'],nodes):'')+hongfang,selection):'')
       +(plans.length || selection.section!=='all'?section('plans','二、当月计划',plans.join('') || '<p class="meeting-empty">所选范围暂无记录。</p>',selection):'')
       +(hasSummaries || selection.section==='summaries'?section('summaries','本月计划完成情况（月度汇总）',summaryContent,selection):'')
       +(coords.length || selection.section!=='all'?section('coord','三、需要协调',table(['来源','协调对象','事项','最晚时间'],coords),selection):'')

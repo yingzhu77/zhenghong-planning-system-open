@@ -1536,7 +1536,7 @@
     if(window.PlanningAI)window.PlanningAI.configure({getContext:planningAIContext,request:planningAIRequest,memoryRequest:planningAIMemoryRequest,onApply:planningAIApply,onUndo:planningAIUndo,onViewDraft:function(options){if(options && options.month && window.MonthlyPlans)window.MonthlyPlans.aiView(options.month);var target=options && options.month && document.querySelector('[data-plan-month="'+options.month+'"]') || document.querySelector('[data-rich-editor-for="bi_pg_0"]') || document.getElementById('bi_pg_0');if(target)target.scrollIntoView({behavior:'smooth',block:'center'});},notify:toast});
     if(window.BaselineCore)window.BaselineCore.configure({S:S,esc:esc,richItem:richItem,weekWindow:reportWindow,
       reportedStatus:function(key,options){return window.CompletionReview?.reportedStatus?.(key,options) || '';},
-      request:reporterRequest,notify:toast,
+      request:reporterRequest,notify:toast,rollingWindow:personalRollingWindow,
       hongfangContext:function(){
         if(S.view!=='form' || S.profile?.role!=='pm' || S.pmProject!=='hf' || !canReportBizLine(S.pmLine,'hf'))return null;
         var week=window.PlanningWindows?.periodStart(S.pmPeriod,S.pmReport?.submitted_at || S.pmReport?.created_at);
@@ -1580,7 +1580,7 @@
       otherHtml:overviewOtherHtml,notesHtml:overviewNotesHtml,legacyHtml:overviewLegacyHtml,reportHistoryButton:reportHistoryButton,
       foldAttrs:overviewFoldAttrs,foldHint:overviewFoldHint,projectDetailButton:projectDetailButton,drawingHtml:overviewDrawingHtml,filesHtml:overviewReportFilesHtml,
       unassignedHtml:function(pid,commercial){var rows=window.PlanningWindows?window.PlanningWindows.scopedMilestones(S.milestones,{projectId:pid,commercial:commercial,
-        window:reportWindow(overviewPeriod(),null,'month'),includeUnassigned:true,keyOnly:!commercial}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
+        window:overviewRollingWindow([]),includeUnassigned:true,keyOnly:false}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
         return rows.length?overviewNodeHtml([],pid,null,commercial):'';}});
     if (window.CompletionReview) window.CompletionReview.configure({S:S,esc:esc,request:reporterRequest,loadData:loadData,
       richItem:richItem,richCopy:richCopy,richCollect:richCollect,
@@ -2106,10 +2106,20 @@
     var windows=window.PlanningWindows;
     return windows && windows.windowFor(windows.periodStart(period,reference),mode || 'week');
   }
+  function personalRollingWindow() {
+    var windows=window.PlanningWindows;
+    if(!windows)return null;
+    var selected=S.pmReport,week=windows.periodStart(S.pmPeriod,selected?.submitted_at || selected?.created_at);
+    var reports=(S.reports || []).filter(function(report){
+      return report.project_id===S.pmProject && (report.line || LINE_ALL)===S.pmLine
+        && (report.report_scope_id || null)===(S.pmScopeId || null);
+    });
+    return windows.rollingReportWindow(week,selected?reports.concat(selected):reports);
+  }
   function personalWindowNodes() {
     return window.PlanningWindows?(professionalPMScope()?pmScopeProjectIds():[S.pmProject]).flatMap(function(pid){return window.PlanningWindows.scopedMilestones(S.milestones,{projectId:pid,
       commercial:isCom(pid),discipline:S.profile && S.profile.discipline,bizLine:S.pmLine,
-      window:reportWindow(S.pmPeriod,S.pmReport && (S.pmReport.submitted_at || S.pmReport.created_at),'week')});}):[];
+      window:personalRollingWindow()});}):[];
   }
   function prepareWindowNodes() {
     S.pendingBaselineNodes=[];
@@ -2776,7 +2786,9 @@
       onPublicationObserved:function(){
         invalidateData(['monthlyPlans','reports','completions']);
         var epoch=dataEpoch,navigation=pageNavigation;
-        loadData(['reports','completions']).then(function(){
+        loadData(['reports','completions']).then(async function(){
+          if(epoch!==dataEpoch || navigation!==pageNavigation || S.view!=='form')return;
+          await window.BaselineCore?.loadHongfang(true);
           if(epoch===dataEpoch && navigation===pageNavigation && S.view==='form'){snapDraft(true);renderShell(true);}
         });
       },
@@ -2929,14 +2941,16 @@
     dueList.sort(function (a, b) { return String(a.due).localeCompare(String(b.due)); });
     var myItems = (S.bizItems || []).filter(function (r) { return (r.name || '').trim(); });
     var myNodes = (S.bizNodes || []).filter(function (r) { return (r.name || '').trim(); });
+    var coreWindow = (pid==='hf' && window.BaselineCore?.hongfangWindow()) || personalRollingWindow();
+    var coreOptions=Object.assign({projectId:pid,projectIds:pmScopeProjectIds(),allScopes:!!S.pmReportScope && !professionalPMScope(),
+      commercial:commercial,line:S.pmLine,discipline:myDisc(),window:coreWindow},commercial?{}:{keyOnly:false});
     var coreSection = window.BaselineCore
-      ? '<div id="baseline-core-summary">' + (pid==='hf'?window.BaselineCore.hongfangPersonalHtml():window.BaselineCore.personalCoreHtml({commercial:commercial,projectIds:pmScopeProjectIds(),discipline:myDisc(),allScopes:!!S.pmReportScope && !professionalPMScope()})) + '</div>'
+      ? '<div id="baseline-core-summary">' + (pid==='hf'?window.BaselineCore.hongfangPersonalHtml():window.BaselineCore.personalCoreHtml(coreOptions)) + '</div>'
         + (myNodes.length ? '<details><summary>原手填节点与草稿（保留，不参与自动汇总）</summary><div class="tablewrap"><table class="plan-form-table"><thead><tr><th>节点</th><th>计划完成时间</th><th>原记录进展</th></tr></thead><tbody>'
           + myNodes.map(function(n){return '<tr><td>'+richItem(n,'name')+'</td><td>'+esc(sd(n.plan))+'</td><td>'+richItem(n,'prog')+'</td></tr>';}).join('')+'</tbody></table></div></details>' : '')
       : '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
-    var coreWindow = reportWindow(S.pmPeriod,cur && (cur.submitted_at || cur.created_at),'week');
-    var corePlanHtml = '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>一、本周核心节点计划</h3>'
-      + (pid==='hf'?'':'<span class="plan-section-note">'+esc(coreWindow ? coreWindow.start+' 至 '+coreWindow.end : '所选报告周')+'</span>')+'</div>'
+    var corePlanHtml = '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>一、项目全景计划滚动节点计划</h3>'
+      + '<span class="plan-section-note" data-baseline-window>'+esc(coreWindow ? coreWindow.start+' 至 '+coreWindow.end : '所选填报周期')+'</span></div>'
       + coreSection + '</section>';
     var odNum = myItems.filter(itemOverdue).length;
     var myItem = itemStat(cur);
@@ -2985,7 +2999,7 @@
       + legacyScopeDraftsHtml()
       + '<details class="plan-help"><summary>项目快览</summary><div class="plan-help-content">'
       + '<div class="plan-quick-stats">' + (commercial ? '<span>开业目标日 <b>' + esc(comMeta(pid).open_date || '未设置') + '</b></span><span>距开业 <b>' + (dOpen !== null ? (dOpen >= 0 ? dOpen + ' 天' : '已过 ' + Math.abs(dOpen) + ' 天') : '—') + '</b></span>' : '<span>住宅专业 <b>'+esc(S.pmLine===LINE_ALL?'住宅综合':S.pmLine)+'</b></span>')
-      + '<span>本周基准节点 <b>'+(window.BaselineCore?window.BaselineCore.coreRows({projectId:pid,projectIds:pmScopeProjectIds(),allScopes:!!S.pmReportScope && !professionalPMScope(),commercial:commercial,line:S.pmLine,discipline:myDisc(),window:reportWindow(S.pmPeriod,cur && (cur.submitted_at || cur.created_at),'week')}).length:0)+' 项</b></span><span>当月计划事项 <b>' + myItems.length + ' 项</b></span>'
+      + '<span>滚动计划节点 <b>'+(window.BaselineCore?window.BaselineCore.coreRows(coreOptions).length:0)+' 项</b></span><span>当月计划事项 <b>' + myItems.length + ' 项</b></span>'
       + '<span>已过完成时间 <b>' + odNum + ' 项</b></span><span>本月到期（含已过期） <b>' + dueList.length + ' 项</b></span><span>本期已提交事项 <b>' + (myItem.total ? myItem.total + ' 项' : '—') + '</b></span></div>'
       + (dueList.length ? '<p class="muted">' + dueList.slice(0, 5).map(function (x) { return richItem(x, 'name') + '（' + esc(sd(x.due)) + '）'; }).join('、') + '</p>' : '')
       + (!commercial && cur && (cur.dev_text || cur.next_items && cur.next_items.length) ? '<details><summary>既有住宅补充记录</summary><div class="revision-content">'+riskCell(cur)+nextCell(cur)+'</div></details>' : '')
@@ -3347,7 +3361,8 @@
     if(r.report_scope_id)html+='<p class="notice" data-report-scope="'+esc(r.report_scope_id)+'">统一范围报告：'+esc(reportScopeTitle(r))+' · 成员项目：'
       +esc((r.scope_project_ids || []).map(projName).join('、'))+'。本页显示原保存的整组内容，各事项按原记录标明来源。</p>';
     if (isCom(r.project_id) || bizOf(r).form_version === 2 || bizOf(r).weekly_collaboration) {
-      if(options?.draft && r.baseline_nodes?.length)html+=section('本周核心节点计划',list(r.baseline_nodes,function(node){
+      if(options?.draft && r.baseline_window)html+=section('项目全景计划滚动节点计划','<p class="muted">'
+        +esc(r.baseline_window.start+' 至 '+r.baseline_window.end)+'</p>'+list(r.baseline_nodes,function(node){
         return esc(node.name)+reportItemSourceHtml(r,node)+' · 计划：'+esc(sd(node.plan))
           +(node.forecast?' · 预计：'+esc(sd(node.forecast)):'')+(node.standard?'<br>完成标准：'+esc(node.standard):'');
       }));
@@ -4009,11 +4024,16 @@
         :'<tr><td class="overview-cell-empty" colspan="'+columns.length+'">'+overviewEmpty(empty)+'</td></tr>')+'</tbody></table></div>';
   }
   function overviewRowSource(r,show) { return show?'<span class="overview-meta">填报人：'+esc(r.author_name || '未记录填报人')+' · '+esc(r.line || LINE_ALL)+'</span>':''; }
+  function overviewRollingWindow(reports) {
+    var windows=window.PlanningWindows;
+    return windows?.rollingReportWindow(windows.periodStart(overviewPeriod()),reports);
+  }
   function overviewNodeHtml(reports,pid,line,commercial,projectIds) {
     if(!window.BaselineCore)return '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
     var discipline=!commercial && S.overviewUI.discipline || line,selected=!commercial && !!S.overviewUI.discipline;
-    return window.BaselineCore.coreHtml({projectId:pid,projectIds:projectIds,commercial:commercial,line:line,bizLine:line,discipline:discipline,allScopes:!!projectIds && !selected,
-      unassignedOnly:commercial && line===null || selected && discipline==='__unassigned__',includeUnassigned:!!projectIds && !selected,period:overviewPeriod(),window:reportWindow(overviewPeriod(),null,'month')});
+    return window.BaselineCore.coreHtml(Object.assign({projectId:pid,projectIds:projectIds,commercial:commercial,line:line,bizLine:line,discipline:discipline,allScopes:!!projectIds && !selected,
+      unassignedOnly:commercial && line===null || selected && discipline==='__unassigned__',includeUnassigned:!!projectIds && !selected,
+      showWindow:true,period:overviewPeriod(),window:overviewRollingWindow(reports)},commercial?{}:{keyOnly:false}));
   }
   function overviewActualSource(report,item) {
     var pid=reportItemProjectId(report,item);
@@ -4200,7 +4220,7 @@
     return '<div class="overview-report">'+reports.map(function(r){return '<div class="overview-report-meta" data-report-id="'+esc(r.id)+'">'+esc(r.author_name || '未记录填报人')
       +' · '+esc(r.line || LINE_ALL)+(r.updated_at || r.submitted_at?' · '+esc(fmtTime(r.updated_at || r.submitted_at)):'')
       +reportHistoryButton(r)+'</div>';}).join('')+'<div class="overview-report-grid overview-report-sections">'
-      +'<section class="overview-core-nodes"><h4>一、滚动月核心节点计划</h4>'+overviewNodeHtml(reports,pid,line,commercial)+'</section>'
+      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+overviewNodeHtml(reports,pid,line,commercial)+'</section>'
       +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+overviewPlanHtml(reports,pid,line,commercial)+'</section>'
       +(!skipMeetings && !overviewHistorical() && window.OverviewMeetings?window.OverviewMeetings.html(pid,line,commercial,knownLines || (commercial?businessLinesForProject(pid):DISCIPLINES)):'')
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+overviewCoordHtml(reports)+'</section>'
@@ -4369,7 +4389,7 @@
     var notes=overviewNotesHtml(p.id,null,knownLines)
       +(commercial && !overviewHistorical() && !S.overviewUI.line && window.OverviewMeetings && window.OverviewMeetings.unassignedHtml?window.OverviewMeetings.unassignedHtml(p.id,commercial,knownLines):'');
     var unassigned=window.PlanningWindows?window.PlanningWindows.scopedMilestones(S.milestones,{projectId:p.id,commercial:commercial,
-      window:reportWindow(currentPeriod(),null,'month'),includeUnassigned:true,keyOnly:!commercial}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
+      window:overviewRollingWindow([]),includeUnassigned:true,keyOnly:false}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
     if(commercial && unassigned.length && !S.overviewUI.line)content+='<section class="overview-unassigned"><h3>待分配专业的基准节点</h3><p class="muted">未分配节点不预填到个人报告；请在节点归属维护中指定专业或商业模块。</p>'+overviewNodeHtml([],p.id,null,commercial)+'</section>';
     if(!commercial && window.OverviewMeetings && window.OverviewMeetings.residentialHtml)content+=window.OverviewMeetings.residentialHtml([p]);
     return '<details class="card overview-project" data-project-id="'+esc(p.id)+'"'+overviewFoldAttrs('project',p.id,'',initial || commercial)+'><summary class="overview-project-head"><span class="overview-project-name">'+esc(p.name)+'</span>'

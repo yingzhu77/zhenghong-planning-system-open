@@ -94,7 +94,7 @@
     if (!filtered.length) return { status: due.length ? 'no-key' : missing === scoped.length ? 'missing-date' : 'no-window', missingDate: missing,
       message: due.length ? '当前窗口暂无关键基准节点，可切换为全部节点。'
         : missing === scoped.length ? '当前范围的项目基准节点尚未填写有效计划日期，不能纳入当前窗口。'
-        : '当前' + (options.personal ? '周窗' : '滚动月窗') + '暂无到期的项目基准节点。', rows: [] };
+        : '当前滚动窗口内暂无到期的项目全景节点。', rows: [] };
     var feedbackBySource = options.personal ? feedbackIndex(options, filtered) : null;
     var rows = filtered.slice().sort(function (a, b) { return date(a.plan_date).localeCompare(date(b.plan_date))
       || String(a.project_id).localeCompare(String(b.project_id)) || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || String(a.id).localeCompare(String(b.id)); })
@@ -122,7 +122,8 @@
     var filter = commercial && options.filterControl !== false ? '<label class="muted">节点范围 <select aria-label="核心基准节点范围" data-scope="' + esc(filterKey(options))
       + '" onchange="BaselineCore.setKeyOnly(this.value,this.dataset.scope)"><option value="all"' + (!keyOnly(options) ? ' selected' : '')
       + '>全部节点</option><option value="key"' + (keyOnly(options) ? ' selected' : '') + '>仅关键节点</option></select></label>' : '';
-    var note = '';
+    var note = options.showWindow && options.window
+      ? '<p class="muted">计划日期 ' + esc(options.window.start + ' 至 ' + options.window.end) + '</p>' : '';
     if (result.status !== 'ready') return filter + note + '<p class="' + (result.status === 'error' ? 'notice warn' : 'empty')
       + '" role="status" data-baseline-status="' + esc(result.status) + '">' + esc(result.message) + '</p>'
       + (result.missingDate && result.status !== 'missing-date' ? '<p class="muted">另有 ' + result.missingDate + ' 个当前范围节点缺有效计划日期，未计入到期窗口。</p>' : '');
@@ -149,15 +150,18 @@
   function personalOptions(options) {
     options = options || {};
     var report = S.pmReport || {}, start = global.PlanningWindows.periodStart(S.pmPeriod, report.submitted_at || report.created_at);
-    return Object.assign({ projectId: S.pmProject, line: S.pmLine, commercial: true, personal: true,
-      window: global.PlanningWindows.windowFor(start, 'week') }, options);
+    var reports = (S.reports || []).filter(function(row){
+      return row.project_id===S.pmProject && row.line===S.pmLine && (row.report_scope_id || null)===(S.pmScopeId || null);
+    });
+    return Object.assign({ projectId: S.pmProject, line: S.pmLine, commercial: true, personal: true, weekStart: start,
+      window: global.PlanningWindows.rollingReportWindow(start, reports.concat(report)) }, options);
   }
   function personalCoreHtml(options) { return coreHtml(personalOptions(options)); }
   function hongfangRoom() {
     var context = cfg.hongfangContext?.();
     if (!context) return null;
     var key = JSON.stringify([context.week, context.line]);
-    if (!hongfangRooms.has(key)) hongfangRooms.set(key, { key:key, context:context, mode:'week', edits:new Map() });
+    if (!hongfangRooms.has(key)) hongfangRooms.set(key, { key:key, context:context, edits:new Map() });
     return hongfangRooms.get(key);
   }
   function readHongfangRoom(room, force) {
@@ -185,6 +189,9 @@
     if (hongfangRoom() !== room) return;
     var box = global.document.getElementById('baseline-core-summary');
     if (box) box.innerHTML = hongfangPersonalHtml();
+    var label = global.document.querySelector('[data-baseline-window]');
+    var range = hongfangWindow();
+    if (label && range) label.textContent = range.start + ' 至 ' + range.end;
   }
   function ownHongfangFeedback(room, id) {
     return room.data?.rows.find(function (row) { return String(row.milestone_id) === id && row.author_id === S.uid; });
@@ -238,12 +245,9 @@
       repaintHongfang(room);
     }
   }
-  function setHongfangWindow(value) {
+  function hongfangWindow() {
     var room = hongfangRoom();
-    if (!room || (value !== 'week' && value !== 'month')) return;
-    room.mode = value;
-    repaintHongfang(room);
-    global.document.getElementById('hf-node-window')?.focus();
+    return global.PlanningWindows.windowFor(room?.data?.window?.start, 'month') || cfg.rollingWindow?.();
   }
   async function refreshHongfang() {
     var room = hongfangRoom();
@@ -298,8 +302,7 @@
   function hongfangPersonalHtml() {
     var room = hongfangRoom(), windows = global.PlanningWindows;
     if (!room) return '<p class="empty">请先选择已授权的弘坊提报专业。</p>';
-    var week = room.context.week, start = room.mode === 'week' ? week : week.slice(0, 7) + '-01';
-    var window = windows.windowFor(start, room.mode);
+    var window = hongfangWindow();
     var state = windows.hongfangMilestones(S.milestones, room.data?.statuses, room.context.line, window);
     function byMilestone(rows) {
       var index = new Map();
@@ -311,10 +314,7 @@
       return index;
     }
     var feedback = byMilestone(room.data?.rows), recent = byMilestone(room.data?.recent);
-    return '<div class="actions"><label for="hf-node-window">计划日期范围</label><select id="hf-node-window" onchange="BaselineCore.setHongfangWindow(this.value)">'
-      + '<option value="week"' + (room.mode === 'week' ? ' selected' : '') + '>本周</option><option value="month"'
-      + (room.mode === 'month' ? ' selected' : '') + '>本月</option></select><span>' + esc(window ? window.start + ' 至 ' + window.end : '') + '</span></div>'
-      + (room.error ? '<p class="notice warn" role="alert">' + esc(room.error) + ' <button class="btn ghost sm" type="button" onclick="BaselineCore.refreshHongfang()">重试读取</button></p>' : '')
+    return (room.error ? '<p class="notice warn" role="alert">' + esc(room.error) + ' <button class="btn ghost sm" type="button" onclick="BaselineCore.refreshHongfang()">重试读取</button></p>' : '')
       + (room.loading ? '<p class="muted" role="status">正在读取节点反馈…</p>' : '')
       + (state.missingDate ? '<p class="muted">另有 ' + state.missingDate + ' 项缺有效计划日期。</p>' : '')
       + hongfangTable(state.due, room, '本范围计划节点', feedback, recent) + hongfangTable(state.carry, room, '往期未闭环', feedback, recent);
@@ -327,6 +327,6 @@
   }
   global.BaselineCore = { configure: configure, coreState: coreState, coreRows: coreRows, coreHtml: coreHtml,
     personalCoreHtml: personalCoreHtml, personalOptions: personalOptions, setKeyOnly: setKeyOnly,
-    hongfangPersonalHtml: hongfangPersonalHtml, loadHongfang: loadHongfang, setHongfangWindow:setHongfangWindow,
+    hongfangPersonalHtml: hongfangPersonalHtml, hongfangWindow: hongfangWindow, loadHongfang: loadHongfang,
     editHongfang:editHongfang, inputHongfang:inputHongfang, cancelHongfang:cancelHongfang, saveHongfang:saveHongfang, refreshHongfang:refreshHongfang };
 })(window);

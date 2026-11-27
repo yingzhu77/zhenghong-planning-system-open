@@ -16,10 +16,15 @@ const projects = scope.project_ids.map((id, index) => ({ id, name: '匿名住宅
 const plan = { id: 'confirmed-plan', project_id: 'commercial', line: '机电工程', plan_month: '2026-10-01', confirmed_by: 'anonymous',
   items: [{ source_id: 'fixed-item', mod: '原月计划模块', name: '确认月计划同名事项', due: '2026-10-23' }] };
 const plain = value => JSON.parse(JSON.stringify(value));
-function corePart(html) { return html.slice(html.indexOf('一、本周核心节点计划'), html.indexOf('二、当月计划填报')); }
+function corePart(html) { return html.slice(html.indexOf('一、项目全景计划滚动节点计划'), html.indexOf('二、当月计划填报')); }
+const testDay = new Date('2026-10-19T01:00:00Z');
+class FilingDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [testDay.getTime()])); }
+  static now() { return testDay.getTime(); }
+}
 function harness({ realAttachments = false } = {}) {
   const storage = new Map(), requests = [], writes = [], elements = { root: { innerHTML: '' }, toast: { style: {} } }, fixture = { milestones: [], error: null, attachments: [] };
-  const sandbox = { console, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, removeEventListener() {},
+  const sandbox = { console, Date:FilingDate, setTimeout: () => 0, clearTimeout() {}, addEventListener() {}, removeEventListener() {},
     document: { getElementById: id => elements[id] || null, querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, removeEventListener() {} },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) },
     WorkBuddyCloud: { createWorkBuddyCloud: () => ({ auth: {}, database: { from(table) { const query = {
@@ -28,7 +33,7 @@ function harness({ realAttachments = false } = {}) {
       then(resolve, reject) { return Promise.resolve(table === 'milestones' ? { data: fixture.milestones, error: fixture.error } : { data: [], error: null }).then(resolve, reject); }
     }; return query; } } }) },
     CompletionReview: { configure() {}, approved: () => false, effectiveDue: (_key, due) => due,
-      actionHtml: key => '<span data-claim="' + key + '">原事项申报</span>', snapshotsHtml: () => '', overlayHtml: () => '' },
+      actionHtml: key => '<span data-claim="' + key + '">原事项申报</span>', snapshotsHtml: () => '', overlayHtml: () => '', renderInitiatedQueue: () => '' },
     fetch: async (url, options) => {
       const body = options?.body ? JSON.parse(options.body) : {};
       requests.push({ url, method: options?.method, body });
@@ -233,6 +238,7 @@ test('actual Edge desktop and phone preserve monthly feedback while baseline imp
   const errors = [], requests = [];
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1080 } });
+    await page.clock.setFixedTime(testDay);
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => new URL(route.request().url()).pathname.endsWith('/logo.png')
       ? route.fulfill({ status: 200, contentType: 'image/png', body: readFileSync(new URL('logo.png', web)) })
@@ -248,7 +254,7 @@ test('actual Edge desktop and phone preserve monthly feedback while baseline imp
         return q;
       } } }) };
       window.CompletionReview = { configure() {}, approved: () => false, effectiveDue: (_key, due) => due,
-        actionHtml: key => '<span data-claim="' + key + '">原事项申报</span>', snapshotsHtml: () => '', overlayHtml: () => '' };
+        actionHtml: key => '<span data-claim="' + key + '">原事项申报</span>', snapshotsHtml: () => '', overlayHtml: () => '', renderInitiatedQueue: () => '' };
       window.fetch = async (url, options = {}) => {
         window.recordIsolatedRequest({ url: String(url), method: options.method || 'GET' });
         const key = { '/api/monthly-plans/list': 'monthlyPlans', '/api/report-scopes/list': 'reportScopes' }[String(url)];

@@ -75,7 +75,7 @@
       + ' · 住宅统一综合填报' + cfg.reportHistoryButton(report) + '</div>' : '<p class="overview-empty">本期尚未提交统一填报。</p>';
     return '<section class="overview-scope-report" data-report-scope-id="' + esc(scope.id) + '"><h3>' + esc(scope.name) + ' · 统一填报</h3>'
       + meta + '<div class="overview-report-grid overview-report-sections">'
-      + '<section class="overview-core-nodes"><h4>一、滚动月核心节点计划</h4>' + cfg.nodeHtml(rows, scope.anchor_project_id, null, false, members) + '</section>'
+      + '<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>' + cfg.nodeHtml(rows, scope.anchor_project_id, null, false, members) + '</section>'
       + '<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>' + cfg.planHtml(rows, scope.anchor_project_id, null, false,
         {scope_id:scope.id,projectIds:members,line:S.overviewUI.discipline || ''}) + '</section>'
       + meetings
@@ -92,7 +92,7 @@
     return '<section class="overview-scope-report" data-report-scope-id="'+esc(scope.id)+'"><h3>'+esc(scope.name)+' · 各专业填报</h3>'
       +meta
       +'<div class="overview-report-grid overview-report-sections">'
-      +'<section class="overview-core-nodes"><h4>一、滚动月核心节点计划</h4>'+cfg.nodeHtml(rows,scope.anchor_project_id,null,false,members)+'</section>'
+      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+cfg.nodeHtml(rows,scope.anchor_project_id,null,false,members)+'</section>'
       +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+cfg.planHtml(rows,scope.anchor_project_id,null,false,
         {scope_id:scope.id,projectIds:members,line:selected})+'</section>'
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+cfg.coordHtml(rows,scope.anchor_project_id,null,false)+'</section>'
@@ -114,7 +114,7 @@
     var selected=S.overviewUI.discipline;
     return '<section class="overview-residential-report"><h3>'+esc(group.name)+' · '+esc(selected?(selected==='__unassigned__'?'未归专业':selected)+'计划填报':'计划填报')+'</h3>'+meta
       +'<div class="overview-report-grid overview-report-sections">'
-      +'<section class="overview-core-nodes"><h4>一、滚动月核心节点计划</h4>'+table('nodeHtml','暂无核心节点')+'</section>'
+      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+table('nodeHtml','暂无核心节点')+'</section>'
       +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+table('planHtml','暂无当月计划')+'</section>'
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+table('coordHtml','暂无协调事项')+'</section>'
       +'<section class="overview-other"><h4>四、其他事项</h4>'+table('otherHtml','暂无其他事项')+'</section></div>'

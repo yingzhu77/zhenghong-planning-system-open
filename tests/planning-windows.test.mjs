@@ -42,6 +42,20 @@ test('period identity includes the calendar year and anchors legacy labels to re
   assert.equal(W.samePeriod('第43周', '第43周', '2025-10-21', '2026-10-21'), false);
 });
 
+test('rolling plan starts at the actual Shanghai filing date, with bounded draft and historical fallbacks', () => {
+  const reports=[
+    {period:'2026-11-23',submitted_at:'2026-11-25T12:00:00Z'},
+    {period:'第48周（11.23–11.29）',submitted_at:'2026-11-26T17:00:00Z'},
+    {period:'2026-11-30',submitted_at:'2026-12-05T12:00:00Z'}
+  ];
+  assert.deepEqual(plain(W.rollingReportWindow('2026-11-23',reports,'2026-11-28')),
+    {start:'2026-11-27',end:'2026-12-26',exclusiveEnd:'2026-12-27'});
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-11-24').start,'2026-11-24');
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-12-01').start,'2026-11-29');
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-11-22').start,'2026-11-23');
+  assert.equal(W.rollingReportWindow('2026-11-23',[{...reports[0],submitted_at:'2026-12-02T00:00:00Z'}]).start,'2026-12-02');
+});
+
 test('automatic nodes require explicit scope, stable identity and the baseline plan date', () => {
   const rows = [
     { id: 1, project_id: 'alpha', name: '节点甲', plan_date: '2026-10-19', forecast_date: '2026-12-01', is_key: true, discipline: '工程' },
@@ -172,7 +186,7 @@ test('app baseline integration keeps empty report snapshots, stable node identit
   state.profile = { user_id: state.uid, role: 'pm', status: 'approved', discipline: '工程' };
   state.projects = [{ id: 'alpha', name: '匿名一期', display_group: '匿名组' }, { id: 'hidden', name: '匿名二期', display_group: '匿名组' }];
   state.pmProject = 'alpha'; state.pmLine = '综合'; state.pmPeriod = h.currentPeriod();
-  const week = context.PlanningWindows.windowFor(context.PlanningWindows.periodStart(state.pmPeriod), 'week');
+  const week = context.PlanningWindows.rollingReportWindow(context.PlanningWindows.periodStart(state.pmPeriod),[]);
   state.milestones = [{ id: 101, project_id: 'alpha', name: '本周已归属节点', plan_date: week.start, forecast_date: week.end, is_key: true, discipline: '工程' },
     { id: 102, project_id: 'alpha', name: '未分配节点', plan_date: week.start, is_key: true, line: '工程' },
     { id: 103, project_id: 'hidden', name: '其他项目节点', plan_date: week.start, is_key: true, discipline: '工程' }];

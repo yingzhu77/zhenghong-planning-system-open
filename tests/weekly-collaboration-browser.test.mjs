@@ -79,7 +79,7 @@ async function openWorkspace(page, projectId = 'hf') {
 async function expectSharedReportLayout(page) {
   const form = page.locator('.report3-compact-form');
   await expect(form.locator('.plan-section-head h3')).toHaveText([
-    '一、本周核心节点计划', '二、当月计划填报', '三、需要协调事项',
+    '一、项目全景计划滚动节点计划', '二、当月计划填报', '三、需要协调事项',
     '四、待处理事项清单', '五、附件资料'
   ]);
   await expect(form.locator('.report-attachment-upload')).toBeVisible();
@@ -92,7 +92,12 @@ test('弘坊基准节点分期展示、保存回读并沿原完成与延期权�
   const add = async (name, planned, line = '设计部', done = false) => (await fixture.admin.query(`INSERT INTO public.milestones
     (project_id,name,plan_date,forecast_date,biz_line,done,level,owner_name) VALUES ('hf',$1,$2,$3,$4,$5,'工序','样例责任人') RETURNING id::text`,
     [name,planned,day(14),line,done])).rows[0].id;
-  const weeklyId = await add('弘坊本周施工图会签', day(1));
+  const {today,rollingDate,excludedDate}=(await fixture.admin.query(`SELECT date::text AS today,
+    (date+12)::text AS "rollingDate",(date+interval '1 month')::date::text AS "excludedDate"
+    FROM (SELECT (now() AT TIME ZONE 'Asia/Shanghai')::date AS date) dates`)).rows[0];
+  const weeklyId = await add('弘坊本周施工图会签', today);
+  await add('弘坊跨周滚动节点', rollingDate);
+  await add('弘坊下月同日边界', excludedDate);
   const carryId = await add('弘坊往期有效延期事项', day(-8));
   await add('弘坊已经闭环事项', day(-9), '设计部', true);
   await add('弘坊其他专业节点', day(2), '机电工程');
@@ -111,13 +116,10 @@ test('弘坊基准节点分期展示、保存回读并沿原完成与延期权�
   const carry = core.locator(`[data-hf-milestone-id="${carryId}"]`);
   await expect(weekly).toBeVisible();
   await expect(core.locator('[data-hf-milestone-group="carry"]')).toContainText('弘坊往期有效延期事项');
-  await expect(core).not.toContainText(/弘坊已经闭环事项|弘坊其他专业节点/);
-  await expect(core.getByLabel('计划日期范围')).toHaveValue('week');
-  const date=day(1); const monthRange=await lead.evaluate(week=>PlanningWindows.windowFor(week.slice(0,7)+'-01','month'),fixture.week);
-  await core.getByLabel('计划日期范围').selectOption('month');
-  await expect(core).toContainText(`${monthRange.start} 至 ${monthRange.end}`);
-  if(date>=monthRange.exclusiveEnd)await expect(weekly).toHaveCount(0);
-  await core.getByLabel('计划日期范围').selectOption('week');
+  await expect(core).not.toContainText(/弘坊已经闭环事项|弘坊其他专业节点|弘坊下月同日边界/);
+  await expect(core.locator('[data-hf-milestone-group="due"]')).toContainText('弘坊跨周滚动节点');
+  const roll=await lead.evaluate(date=>PlanningWindows.windowFor(date,'month'),today);
+  await expect(lead.locator('[data-baseline-window]')).toHaveText(`${roll.start} 至 ${roll.end}`);
   await weekly.getByRole('button',{name:'填写反馈'}).click();
   await weekly.getByRole('textbox',{name:/本周进展/}).fill('已完成初审\n等待复核');
   await weekly.getByRole('textbox',{name:/本周卡点/}).fill('设备清单待确认');

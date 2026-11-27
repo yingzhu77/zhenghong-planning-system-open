@@ -195,9 +195,9 @@ function run(role, options = {}) {
     reads.push(table);
     const rows = table === 'milestones' ? (DB[table] || []).concat([
       {id: 9001, project_id: 'p1', name: '当周住宅基准节点', is_key: true, discipline: '工程', line: '工程',
-        plan_date: sandbox.PlanningWindows.addDays(sandbox.PlanningWindows.periodStart(PERIOD), 3), forecast_date: '2027-05-25', note: '住宅基准原说明'},
+        plan_date: SHANGHAI_TODAY.toISOString().slice(0,10), forecast_date: '2027-05-25', note: '住宅基准原说明'},
       {id: 9002, project_id: 'p3', name: '当周商业基准节点', is_key: false, biz_line: '土建工程（东地块）', line: '工程',
-        plan_date: sandbox.PlanningWindows.addDays(sandbox.PlanningWindows.periodStart(PERIOD), 3), forecast_date: '2027-05-25', note: '商业基准原说明'}
+        plan_date: SHANGHAI_TODAY.toISOString().slice(0,10), forecast_date: '2027-05-25', note: '商业基准原说明'}
     ]) : DB[table] || [];
     let insertedRows;
     const obj = {
@@ -567,7 +567,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(main(html), '五、附件资料') && has(main(html), 'id="report-attachment-upload"'), '住宅填报缺少第五附件上传区');
 
     /* 基准按明确专业只读展示；既有手填节点保留在原记录区。 */
-    ok(has(html, '一、本周核心节点计划') && has(html, 'id="baseline-core-summary"') && has(html, 'data-baseline-status="no-scope"'), '住宅未分配专业时应显示明确基准范围状态');
+    ok(has(html, '一、项目全景计划滚动节点计划') && has(html, 'id="baseline-core-summary"') && has(html, 'data-baseline-status="no-scope"'), '住宅未分配专业时应显示明确基准范围状态');
     const unassignedOptions = html.match(/<datalist id="bn_list">([\s\S]*?)<\/datalist>/)?.[1] || '';
     ok(!has(unassignedOptions, '<option'), '未指定专业的填报人不应按旧line或姓名猜测节点候选归属');
     ok(!has(html, 'App.addBizNode()') && !has(html, 'id="bn_nm_') && has(html, '原手填节点与草稿（保留，不参与自动汇总）') && has(html, '幕墙分包进场'), '住宅旧节点应保留只读原文，不重新成为手工基准录入');
@@ -584,7 +584,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(!has(html, '经营双维自评'), '住宅填报页仍残留经营双维自评');
     ok(!has(html, 'class="rail"'), '住宅填报页仍渲染右栏');
     ok(has(html, 'workgrid onecol'), '住宅填报页未切换单栏');
-    ok(has(html, '提交本期直报') && has(html, 'plan-form-actions') && has(html, '本周基准节点 <b>0 项</b>') && has(html, '当月计划事项 <b>1 项</b>'), '住宅填报缺少提交操作或未分配专业的项目快览统计不符');
+    ok(has(html, '提交本期直报') && has(html, 'plan-form-actions') && has(html, '滚动计划节点 <b>0 项</b>') && has(html, '当月计划事项 <b>1 项</b>'), '住宅填报缺少提交操作或未分配专业的项目快览统计不符');
 
     await App.view('mine'); html = root.innerHTML;
     ok(!has(nav(html), '项目列表') && has(main(html), '个人概览'), '已撤销项目列表入口应回落含个人概览的本期填报');
@@ -667,7 +667,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(html, '填报人（固定）') && has(html, '我的模块（固定 · 管理员指定）'), '商业填报页缺少固定人名/模块');
     ok(has(html, '土建工程（东地块）'), '商业填报页未显示管理员指定模块');
     ok(!has(html, 'App.pmLineSet') && !has(html, '切换项目'), '商业填报页仍存在项目/模块下拉（应已固定）');
-    ok(has(html, '一、本周核心节点计划'), '商业填报页缺少报告周核心节点计划');
+    ok(has(html, '一、项目全景计划滚动节点计划'), '商业填报页缺少报告周核心节点计划');
     ok(has(html, 'id="baseline-core-summary"') && !has(html, 'id="bn_list"') && !has(html, 'App.addBizNode()')
       && !has(html, 'id="bn_nm_') && has(html, '当周商业基准节点'), '商业核心节点应只读投影独立基准，不能继续使用月计划或手工节点作为基准');
     ok(has(html, '二、当月计划填报'), '商业填报页缺少当月计划填报表');

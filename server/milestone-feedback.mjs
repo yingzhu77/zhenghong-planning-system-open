@@ -37,13 +37,18 @@ function input(body, save) {
 }
 
 async function readScope(client, line, week) {
-  const { allowed, can_write, ...window } = (await client.query(`SELECT
+  const { allowed, can_write, ...window } = (await client.query(`WITH filing AS (
+    SELECT COALESCE(max((submitted_at AT TIME ZONE 'Asia/Shanghai')::date),
+      greatest($2::date,least($2::date+6,(now() AT TIME ZONE 'Asia/Shanghai')::date))) AS day
+    FROM public.reports
+    WHERE project_id='hf' AND ($1='' OR line=$1) AND submitted_at IS NOT NULL
+      AND COALESCE(scope_week,app_private.weekly_collaboration_existing_report_week(period,submitted_at))=$2::date
+  )
+  SELECT
     app_private.hongfang_feedback_read($1,$2::date) AS allowed,
     app_private.hongfang_feedback_write($1,$2::date) AS can_write,
-    $2::date::text AS start, ($2::date+6)::text AS week_end,
-    (($2::date+interval '1 month')::date-1)::text AS end,
-    date_trunc('month',$2::date::timestamp)::date::text AS month_start,
-    (date_trunc('month',$2::date::timestamp)+interval '1 month'-interval '1 day')::date::text AS month_end`, [line, week])).rows[0];
+    day::text AS start, ((day+interval '1 month')::date-1)::text AS end
+  FROM filing`, [line, week])).rows[0];
   if (!allowed) forbidden();
   return { can_write, window };
 }
@@ -70,8 +75,7 @@ async function nodeStatuses(client, line, week, window, id = null) {
       && entry.title === source.title && entry.what === source.what && entry.source_owner === null);
     const completed = !!completion || (node.done === true && !entries.some(entry => entry.request_type === 'completion'));
     const planDue = node.plan_date || '', effectiveDue = extension?.requested_due || source.due;
-    const scheduled = (planDue >= window.start && planDue <= window.end)
-      || (planDue >= window.month_start && planDue <= window.month_end);
+    const scheduled = planDue >= window.start && planDue <= window.end;
     const carryover = !completed && !!planDue && planDue < window.start;
     return { milestone_id: node.id, line: node.biz_line || '', plan_due: planDue, effective_due: effectiveDue,
       completed, completion_date: completion?.completion_date || '', extension_approved: !!extension,
@@ -112,7 +116,7 @@ export function saveMilestoneFeedback(pool, user, body) {
     if (previous && previous.progress === progress && previous.blocker === blocker
       && (current === revision || current === revision + 1)) return previous;
     if (current !== revision) throw new HttpError(409, '节点反馈已更新，刷新后请核对本次填写内容', 'revision_conflict');
-    if (!node.tracking) invalid('该节点没有进入所选周、月或逾期跟踪范围');
+    if (!node.tracking) invalid('该节点没有进入滚动计划或往期未闭环范围');
     if (!previous && !progress.trim() && !blocker.trim()) invalid('请填写进展或卡点后保存');
     return (await client.query(`INSERT INTO app_private.hongfang_milestone_feedback
       (milestone_id,week_start,author_id,line,author_name,revision,progress,blocker)

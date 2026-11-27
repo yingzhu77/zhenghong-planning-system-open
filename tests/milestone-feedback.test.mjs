@@ -151,11 +151,14 @@ test('弘坊节点反馈按报告周、模块、账号留存并共享既有审�
   });
 
   await t.test('滚动月遵循下月同日并处理大小月和跨年', async () => {
-    for (const [start, end] of [['2028-01-31', '2028-02-28'], ['2026-02-23', '2026-03-22'], ['2026-12-28', '2027-01-27']]) {
-      const { window } = await list('ops', { line: '', week: start });
+    for (const [reportWeek, start, end] of [
+      ['2028-01-31', '2028-01-31', '2028-02-28'], ['2026-02-23', '2026-02-27', '2026-03-26'], ['2026-12-28', '2026-12-31', '2027-01-30']
+    ]) {
+      await admin.query(`INSERT INTO public.reports(project_id,period,author_id,author_name,line,submitted_at,biz)
+        VALUES('hf',$1,$2,'隔离填报人',$3,($4::date::timestamp AT TIME ZONE 'Asia/Shanghai'),'{}')`,[reportWeek,owner,line,start]);
+      const { window } = await list('ops', { line: '', week: reportWeek });
+      assert.equal(window.start, start);
       assert.equal(window.end, end);
-      assert.equal(window.week_end, addDays(start, 6));
-      assert.equal(window.month_start, start.slice(0, 7) + '-01');
     }
   });
 });

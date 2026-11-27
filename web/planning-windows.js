@@ -73,6 +73,18 @@
     var first = periodStart(a, aReference), second = periodStart(b, bReference);
     return !!first && first === second;
   }
+  function rollingReportWindow(week, reports, today) {
+    if (!parse(week)) return null;
+    var filingDay = '';
+    (reports || []).forEach(function (report) {
+      if (!report.submitted_at || (String(report.scope_week || '').slice(0,10) || periodStart(report.period, report.submitted_at)) !== week) return;
+      var day = todayShanghai(report.submitted_at);
+      if (day > filingDay) filingDay = day;
+    });
+    var current = parse(today) ? today : todayShanghai();
+    var weekEnd = addDays(week, 6);
+    return windowFor(filingDay || (current < week ? week : current > weekEnd ? weekEnd : current), 'month');
+  }
   function scopeOf(row, commercial) {
     var value = row && row[commercial ? 'biz_line' : 'discipline'];
     return typeof value === 'string' ? value.trim() : '';
@@ -141,7 +153,7 @@
     return groups;
   }
   global.PlanningWindows = { todayShanghai: todayShanghai, addDays: addDays, monday: monday, addMonth: addMonth,
-    windowFor: windowFor, periodStart: periodStart, samePeriod: samePeriod, scopedMilestones: scopedMilestones,
+    windowFor: windowFor, periodStart: periodStart, samePeriod: samePeriod, rollingReportWindow: rollingReportWindow, scopedMilestones: scopedMilestones,
     scopeOf: scopeOf, hongfangMilestones: hongfangMilestones, hongfangStateText: hongfangStateText,
     nodeFromMilestone: nodeFromMilestone, prefillNodes: prefillNodes, groupProjects: groupProjects };
 })(window);
