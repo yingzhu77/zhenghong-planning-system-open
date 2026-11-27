@@ -195,6 +195,19 @@
 [data-next-item-editor] td {
   background: #f7f9fc;
 }
+[data-next-draft-row] [data-item-sequence] {
+  white-space: nowrap;
+}
+[data-next-draft-remove].btn {
+  min-width: 24px;
+  min-height: 24px;
+  margin-inline-start: 4px;
+  padding: 0;
+  line-height: 1;
+}
+[data-next-draft-add] {
+  margin-inline-end: 6px;
+}
 [data-next-item-editor] [data-item-label] {
   display: none;
 }
@@ -372,6 +385,11 @@
   }
   [data-next-item-editor] [data-item-field] {
     min-width: 0;
+  }
+  [data-next-draft-row] [data-next-draft-remove] {
+    grid-column: 2;
+    justify-self: start;
+    margin-inline-start: 0;
   }
   .collaboration-table .collaboration-edit-item {
     grid-column: 2;

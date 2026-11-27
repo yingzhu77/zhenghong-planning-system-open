@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import * as Y from 'yjs';
+import { createApp } from '../server/app.mjs';
 import { resolveCompletionSource } from '../server/completion-sources.mjs';
 import { previewCompletion, requestCompletion, reviewCompletion } from '../server/completions.mjs';
 import { createCoordinationTask } from '../server/coordination-tasks.mjs';
@@ -942,6 +943,96 @@ test('共同编制的月计划跨周共享，确认前可提交，确认后保�
   assert.deepEqual(finalized.report.biz.monthly_plan_ids,[reconfirmed.plan.confirmed_id]);
   assert.equal(finalized.report.biz.items[0].prog,'首周已填进展');
   await assert.rejects(service.withdrawMonth(engineering,{...third,month,revision:reconfirmed.plan.revision,operation_id:randomUUID()}),conflict);
+});
+
+test('HTTP 下月多行保存一次提交、校验权限和修订、可重试且不超出容量',async t=>{
+  const {admin,pool,service}=await fixture(t);
+  const scope=inWeek(merged,'2026-12-07');
+  const nextMonth='2027-01';
+  await service.settings(operator,{...scope,submitter_id:engineering.id,member_ids:[engineeringPeer.id]});
+  const tokens=new Map();
+  for (const user of [engineering,engineeringPeer,incomplete]) {
+    const token=randomBytes(32).toString('base64url');
+    await admin.query("INSERT INTO app_private.sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')",
+      [createHash('sha256').update(token).digest('hex'),user.id]);
+    tokens.set(user.id,token);
+  }
+  const app=createApp({pool,config:{authCodeSecret:randomUUID(),readOnly:false,cookieSecure:false}});
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const origin=`http://127.0.0.1:${server.address().port}`;
+  const call=(route,user,body)=>fetch(origin+'/api/weekly-collaboration/'+route,{method:'POST',
+    headers:{Origin:origin,'Content-Type':'application/json',...(user?{Cookie:'zh_session='+tokens.get(user.id)}:{})},body:JSON.stringify(body)});
+  const read=async()=>{
+    const response=await call('open',engineeringPeer,scope);
+    assert.equal(response.status,200);
+    return (await response.json()).data;
+  };
+  const initial=await read();
+  const rows=[{mod:'图纸',name:'核对二期原件',due:'2027-01-15',project_id:'zhx2',
+    rich_text:{v:1,fields:{name:{ops:[{insert:'核对二期原件',attributes:{bold:true}}]}}}},
+    {mod:'地块',name:'复核一期记录',due:'2027-01-20',project_id:'zhx1'}];
+  const batch={...scope,month:nextMonth,revision:initial.month_plans.next.revision,
+    action:'add',operation_id:randomUUID(),items:rows};
+  assert.equal(initial.month_plans.next.month,nextMonth);
+  assert.equal((await call('month-items',null,batch)).status,401);
+  assert.equal((await call('month-items',incomplete,batch)).status,403);
+  for (const invalid of [
+    {...batch,month:'2026-12'}, {...batch,action:'update'}, {...batch,items:[]}, {...batch,item:rows[0]},
+    {...batch,items:[rows[0],{...rows[1],project_id:independent.project_id}]},
+    {...batch,items:[rows[0],{...rows[1],due:'2027-02-30'}]},
+    {...batch,items:Array.from({length:501},()=>rows[1])}
+  ]) assert.equal((await call('month-items',engineeringPeer,invalid)).status,400);
+  const oversized=Array.from({length:30},()=>({...rows[1],name:'x'.repeat(10000)}));
+  assert.equal((await call('month-items',engineeringPeer,{...batch,items:oversized})).status,413);
+  const untouched=await read();
+  assert.equal(untouched.revision,initial.revision);
+  assert.deepEqual(untouched.month_plans.next.items,[]);
+
+  const savedResponse=await call('month-items',engineeringPeer,batch);
+  assert.equal(savedResponse.status,200);
+  const saved=(await savedResponse.json()).data;
+  const next=saved.month_plans.next;
+  assert.equal(saved.revision,initial.revision+1);
+  assert.equal(next.revision,initial.month_plans.next.revision+1);
+  assert.deepEqual(saved.month_plans.current,initial.month_plans.current);
+  assert.deepEqual(next.items.map(({source_id,...row})=>row),rows);
+  assert.equal(new Set(next.items.map(row=>row.source_id)).size,rows.length);
+  assert.ok(next.items.every(row=>/^[0-9a-f-]{36}$/.test(row.source_id)));
+  const repeated=await call('month-items',engineeringPeer,batch);
+  assert.equal(repeated.status,200);
+  assert.deepEqual((await repeated.json()).data.month_plans.next,next);
+  assert.equal((await call('month-items',engineering,{...batch})).status,409);
+  assert.equal((await call('month-items',engineeringPeer,{...batch,items:rows.slice().reverse()})).status,409);
+  assert.equal((await call('month-items',engineering,{...batch,operation_id:randomUUID()})).status,409);
+  const audited=(await admin.query('SELECT count(*)::int AS count FROM app_private.weekly_collaboration_operations WHERE operation_id=$1',[batch.operation_id])).rows[0];
+  assert.equal(audited.count,1);
+
+  const sibling=inWeek(merged,'2026-12-14');
+  await service.settings(operator,{...sibling,submitter_id:engineering.id,member_ids:[engineeringPeer.id]});
+  const contenders=[
+    {...batch,revision:next.revision,operation_id:randomUUID(),items:rows.map(row=>({...row,mod:'甲批'}))},
+    {...batch,...sibling,revision:next.revision,operation_id:randomUUID(),items:rows.map(row=>({...row,mod:'乙批'}))}
+  ];
+  const responses=await Promise.all([call('month-items',engineering,contenders[0]),call('month-items',engineeringPeer,contenders[1])]);
+  assert.deepEqual(responses.map(result=>result.status).sort(),[200,409]);
+  const room=await read(), latest=room.month_plans.next;
+  assert.equal(latest.revision,next.revision+1);
+  const winner=contenders[responses.findIndex(result=>result.ok)];
+  assert.deepEqual(latest.items.slice(next.items.length).map(({source_id,...row})=>row),winner.items);
+
+  const filled=latest.items.concat(Array.from({length:499-latest.items.length},(_,i)=>({...rows[1],name:'已存事项 '+i,source_id:randomUUID()})));
+  await admin.query('UPDATE app_private.collaboration_monthly_drafts SET items=$2::jsonb WHERE id=$1',[next.id,JSON.stringify(filled)]);
+  const overflow={...batch,operation_id:randomUUID(),revision:latest.revision};
+  assert.equal((await call('month-items',engineering,overflow)).status,400);
+  const afterOverflow=await read();
+  assert.equal(afterOverflow.month_plans.next.items.length,499);
+  assert.equal(afterOverflow.month_plans.next.revision,latest.revision);
+  assert.equal(afterOverflow.revision,room.revision);
+  const last=await call('month-items',engineering,{...overflow,items:[rows[1]]});
+  assert.equal(last.status,200);
+  assert.equal((await last.json()).data.month_plans.next.items.length,500);
 });
 
 test('本月或下月的已保存共享稿锁定负责人，仍可调整成员',async t=>{

@@ -19,6 +19,7 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const weekFilter = 'project_id=$1 AND line=$2 AND week=$3::date';
 const maxCellBytes = 65536;
 const maxDraftBytes = 2 * 1024 * 1024;
+const maxMonthItems = 500;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (status, message) => { throw new HttpError(status, message, 'weekly_collaboration'); };
 
@@ -769,10 +770,17 @@ export function createWeeklyCollaboration(pool) {
     if (!target || !Number.isSafeInteger(revision) || revision<0) fail(400,'只能调整当前或下月的月计划。');
     const action=transition || body.action;
     if (!transition && !['add','update','delete'].includes(action)) fail(400,'月计划事项操作不正确。');
+    const batch=Object.hasOwn(body,'items');
+    if (batch && (transition || action!=='add' || target!=='next' || Object.hasOwn(body,'item')
+      || !Array.isArray(body.items) || !body.items.length || body.items.length>maxMonthItems))
+      fail(400,'下月计划批量新增须提交 1 至 500 项。');
     const id=action==='add'?operation:body.source_id;
     if (!transition && (typeof id!=='string' || !uuid.test(id))) fail(400,'月计划事项标识不正确。');
-    const item=action==='add' || action==='update'?collaborationItem(body.item,id,scope.scopeId):null;
-    const fingerprint=digest(['month',month,action,id,item,revision]);
+    const item=!batch && (action==='add' || action==='update')?collaborationItem(body.item,id,scope.scopeId):null;
+    // Use the operation ID while normalizing the replay fingerprint. Assign
+    // persistent row IDs when appending a batch that has not committed before.
+    const additions=batch?body.items.map(value=>collaborationItem(value,id,scope.scopeId)):[];
+    const fingerprint=batch?digest(['month-batch',month,action,additions,revision]):digest(['month',month,action,id,item,revision]);
     const result=await withIdentity(pool,user.id,async client=>{
       await lockWeeklyCollaborationWrite(client,scope.projectId,scope.line,scope.week);
       await access(client,user,scope);
@@ -787,10 +795,11 @@ export function createWeeklyCollaboration(pool) {
         fail(409,'本周已有待同步事项，请先处理新增事项后再撤回月计划。');
       const allowed=transition==='withdraw'?plan?.can_withdraw:transition==='confirm'?plan?.can_confirm:plan?.can_edit;
       if (!allowed || !plan.shared) fail(409,'当前月计划无法执行该操作，请刷新后核对。');
-      if (action!=='add' && revision!==plan.revision) fail(409,'月计划已更新，请核对后重试。');
-      if (item && scope.scopeId) {
+      if ((batch || action!=='add') && revision!==plan.revision) fail(409,'月计划已更新，请核对后重试。');
+      if (scope.scopeId && (batch || item)) {
         const range=(await client.query('SELECT project_ids FROM app_private.report_scopes WHERE id=$1',[scope.scopeId])).rows[0];
-        if (!range.project_ids.includes(item.project_id)) fail(400,'请选择本项目范围内的实际分期。');
+        if (!range || (batch?additions:[item]).some(row=>!range.project_ids.includes(row.project_id)))
+          fail(400,'请选择本项目范围内的实际分期。');
       }
       const sharedId=plan.id || randomUUID();
       let rows=plan.items.slice();
@@ -811,8 +820,9 @@ export function createWeeklyCollaboration(pool) {
         confirmedId=confirmed.id;
         rows=confirmed.items;
       } else if (action==='add') {
-        if (rows.length>=500) fail(400,'月计划事项最多 500 项。');
-        rows.push(item);
+        if (rows.length+(batch?additions.length:1)>maxMonthItems) fail(400,'月计划事项最多 500 项。');
+        if (batch) rows.push(...additions.map(row=>({...row,source_id:randomUUID()})));
+        else rows.push(item);
       } else {
         const index=rows.findIndex(row=>row.source_id===id);
         if (index<0) fail(409,'事项已变化，请刷新后核对。');

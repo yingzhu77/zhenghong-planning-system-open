@@ -429,6 +429,7 @@
       this.withdrawButton = find('[data-withdraw-shared-month]');
       this.addItemButton = find('[data-open-item-form]');
       this.activeMonth = 'current';
+      this.nextDrafts = [];
       find('[data-collaboration-reference]').addEventListener('click',()=>this.config.openReference?.());
       for(const button of this.monthButtons)button.addEventListener('click',()=>this.selectMonth(button.dataset.planMonth));
       this.confirmButton.addEventListener('click',()=>this.saveMonthDecision('confirm'));
@@ -436,34 +437,26 @@
       this.addItemButton.addEventListener('click',()=>{
         this.resetItemForm();
         this.openItemForm(this.selectedItemPlan());
-        this.paint();this.itemEditors.name.quill.focus();
+        if(this.activeMonth==='next')this.addNextDraft();
+        else {this.paint();this.itemEditors.name.quill.focus();}
       });
-      const names=this.config.scope.projectNames || {};
       this.itemFormPanel.innerHTML='<p class="muted" data-weekly-item-help hidden>新增事项在本周共享稿中保存，负责人提交周报后同步至本月计划。</p><div class="f2" data-item-fields>'
-        + (this.target.report_scope_id?'<label data-item-field="project_id"><span data-item-label>实际项目／分期</span><select name="project_id" aria-label="实际项目／分期" required>'
-          +Object.entries(names).map(([id,name])=>'<option value="'+esc(id)+'">'+esc(name)+'</option>').join('')+'</select></label>':'')
-        + '<div data-item-field="mod"><span data-item-label>模块</span><div data-item-editor="mod"></div></div>'
-        + '<div data-item-field="name" class="collaboration-item-name"><span data-item-label>事项</span><div data-item-editor="name"></div></div>'
-        + '<label data-item-field="due"><span data-item-label>完成时间</span><input name="due" type="date" aria-label="完成时间"></label></div>'
-        + '<div class="actions"><button class="btn primary sm" type="submit">添加事项</button> <button class="btn ghost sm" type="button" data-cancel-item>取消</button>'
+        + this.itemFieldMarkup()+'</div>'
+        + '<div class="actions"><button class="btn ghost sm" type="button" data-next-draft-add hidden>＋ 增加一行</button>'
+        + '<button class="btn primary sm" type="submit">添加事项</button> <button class="btn ghost sm" type="button" data-cancel-item>取消</button>'
         + '<button class="btn ghost sm" type="button" data-delete-item hidden>删除事项</button></div>'
         + '<p role="status" data-item-status></p>';
       this.itemFields = find('[data-item-fields]');
+      this.singleItemFields = Array.from(this.itemFields.children);
+      this.itemInputs = this.itemFieldInputs(this.itemFields);
       this.itemFieldsInNext = false;
       this.nextItemRow = this.createNextItemRow();
-      this.itemEditors = Object.fromEntries(Object.entries({mod:'模块',name:'事项'}).map(([field,label])=>{
-        const quill=new global.Quill(find('[data-item-editor="'+field+'"]'),{
-          formats:['bold','color'],modules:{toolbar:false,history:{userOnly:true}}
-        });
-        quill.root.setAttribute('role','textbox');
-        quill.root.setAttribute('aria-label',label);
-        if(field==='name')quill.root.setAttribute('aria-required','true');
-        const editor={quill,composing:false};
-        editor.selection=global.ZHRichEditor.bindSelection(quill,()=>quill.isEnabled() && !this.itemFormPanel.hidden && !this.closed,()=>editor.composing);
-        quill.root.addEventListener('compositionstart',()=>{editor.composing=true;editor.selection.hide();});
-        quill.root.addEventListener('compositionend',()=>{editor.composing=false;});
-        return [field,editor];
-      }));
+      this.itemEditors = this.createItemEditors(this.itemFields);
+      this.itemStatus = find('[data-item-status]');
+      find('[data-next-draft-add]').addEventListener('click',()=>this.addNextDraft());
+      this.itemForm.addEventListener('input',()=>{
+        if(this.itemStatus.hasAttribute('data-item-validation'))this.clearItemStatus();
+      });
       this.itemForm.addEventListener('submit',event=>{
         event.preventDefault();this.saveItem();
       });
@@ -503,7 +496,11 @@
       this.paint();
     }
 
-    isComposing() { return [...this.editors.values(), ...Object.values(this.itemEditors)].some(editor => editor.composing); }
+    allItemEditors() {
+      return [...Object.values(this.itemEditors), ...this.nextDrafts.flatMap(draft=>Object.values(draft.editors))];
+    }
+
+    isComposing() { return [...this.editors.values(), ...this.allItemEditors()].some(editor => editor.composing); }
 
     attachFooter(slot) {
       if (!slot) return;
@@ -672,11 +669,39 @@
       this.monthOperationStatus.textContent=message;
     }
 
-    itemFormValues() {
-      const fields=this.itemForm.elements;
-      const item=Object.fromEntries(['project_id','due'].filter(name=>fields[name]).map(name=>[name,fields[name].value]));
+    itemFieldMarkup() {
+      const names=this.config.scope.projectNames || {};
+      return (this.target.report_scope_id?'<label data-item-field="project_id"><span data-item-label>实际项目／分期</span><select name="project_id" aria-label="实际项目／分期" required>'
+        +Object.entries(names).map(([id,name])=>'<option value="'+esc(id)+'">'+esc(name)+'</option>').join('')+'</select></label>':'')
+        +'<div data-item-field="mod"><span data-item-label>模块</span><div data-item-editor="mod"></div></div>'
+        +'<div data-item-field="name" class="collaboration-item-name"><span data-item-label>事项</span><div data-item-editor="name"></div></div>'
+        +'<label data-item-field="due"><span data-item-label>完成时间</span><input name="due" type="date" aria-label="完成时间"></label>';
+    }
+
+    itemFieldInputs(root) {
+      return [...root.querySelectorAll('[name]')];
+    }
+
+    createItemEditors(root) {
+      return Object.fromEntries(Object.entries({mod:'模块',name:'事项'}).map(([field,label])=>{
+        const quill=new global.Quill(root.querySelector('[data-item-editor="'+field+'"]'),{
+          formats:['bold','color'],modules:{toolbar:false,history:{userOnly:true}}
+        });
+        quill.root.setAttribute('role','textbox');
+        quill.root.setAttribute('aria-label',label);
+        if(field==='name')quill.root.setAttribute('aria-required','true');
+        const editor={quill,composing:false};
+        editor.selection=global.ZHRichEditor.bindSelection(quill,()=>quill.isEnabled() && !this.itemFormPanel.hidden && !this.closed,()=>editor.composing);
+        quill.root.addEventListener('compositionstart',()=>{editor.composing=true;editor.selection.hide();});
+        quill.root.addEventListener('compositionend',()=>{editor.composing=false;});
+        return [field,editor];
+      }));
+    }
+
+    itemFormValues(inputs=this.itemInputs,editors=this.itemEditors) {
+      const item=Object.fromEntries(inputs.map(input=>[input.name,input.value]));
       const rich=global.ZHRichText, formats={};
-      for(const [field,{quill}] of Object.entries(this.itemEditors)){
+      for(const [field,{quill}] of Object.entries(editors)){
         const doc=rich.normalize(quill.getContents());
         item[field]=rich.text(doc).trim();
         const fitted=rich.fit(doc,item[field]);
@@ -686,7 +711,9 @@
     }
 
     itemFormChanged() {
-      return this.itemFormOpen && JSON.stringify(this.itemFormValues())!==this.itemFormBaseline;
+      if(!this.itemFormOpen)return false;
+      if(this.nextDrafts.length)return this.nextDrafts.some(draft=>JSON.stringify(this.itemFormValues(draft.inputs,draft.editors))!==draft.baseline);
+      return JSON.stringify(this.itemFormValues())!==this.itemFormBaseline;
     }
 
     itemFormScope(plan) {
@@ -700,16 +727,22 @@
       this.openItemFormScope = this.itemFormScope(plan);
     }
 
+    clearItemStatus() {
+      this.itemStatus.removeAttribute('data-item-validation');
+      this.itemStatus.textContent='';
+    }
+
     resetItemForm() {
       this.editingItem=null;
+      this.itemAttempt=null;
+      this.clearNextDrafts();
       const form=this.itemForm;
       form.reset();
       for(const {quill,selection} of Object.values(this.itemEditors)){
         quill.setText('','silent');quill.history.clear();selection.hide();
       }
-      form.querySelector('[type=submit]').textContent='添加事项';
       form.querySelector('[data-delete-item]').hidden=true;
-      form.querySelector('[data-item-status]').textContent='';
+      this.clearItemStatus();
       this.itemFormBaseline=JSON.stringify(this.itemFormValues());
     }
 
@@ -720,10 +753,11 @@
       const item=plan.items.find(row=>row.source_id===sourceId);
       if(!item)return;
       if (this.itemFormChanged() && !global.confirm('事项尚未保存，是否切换到这条事项？')) return;
+      this.resetItemForm();
       this.editingItem={id:sourceId,revision:plan.revision};
       this.openItemForm(plan);
       const form=this.itemForm;
-      for(const field of ['due','project_id'])if(form.elements[field])form.elements[field].value=item[field] || '';
+      for(const input of this.itemInputs)input.value=item[input.name] || '';
       const index=plan.items.indexOf(item), rich=global.ZHRichText;
       for(const [field,{quill,selection}] of Object.entries(this.itemEditors)){
         const doc=rich.fit(plan.rich_text?.fields?.['items.'+index+'.'+field] || item.rich_text?.fields?.[field],item[field])
@@ -732,17 +766,17 @@
         quill.history.clear();selection.hide();
       }
       this.itemFormBaseline=JSON.stringify(this.itemFormValues());
-      form.querySelector('[type=submit]').textContent='保存事项';
       form.querySelector('[data-delete-item]').hidden=!!plan.legacyWeek;
-      form.querySelector('[data-item-status]').textContent='';
       this.paint();
       this.itemEditors.name.quill.focus();
     }
 
     async saveItem(action) {
       const plan=this.selectedItemPlan();
-      if(!plan?.can_edit || !this.online || this.publishing || this.savingItem || this.confirmingMonth || this.queue.length || this.sending || this.isComposing())return;
-      const form=this.itemForm, status=form.querySelector('[data-item-status]');
+      const retryBatch=this.nextDrafts.length && this.itemAttempt?.unconfirmed;
+      if(!plan || (!plan.can_edit && !retryBatch) || !this.online || this.publishing || this.savingItem || this.confirmingMonth || this.queue.length || this.sending || this.isComposing())return;
+      const status=this.itemStatus;
+      status.removeAttribute('data-item-validation');
       if (this.openItemFormScope !== this.itemFormScope(plan)) {
         status.textContent='计划状态已变化。请保留当前输入，再重新打开事项。';
         return;
@@ -754,30 +788,41 @@
         return;
       }
       if(deleting && (!editing || plan.legacyWeek || !global.confirm(plan.weeklySupplement?'删除此本周新增事项？':'删除此计划事项？')))return;
-      const item=deleting?undefined:this.itemFormValues();
-      if(item && (!item.name || item.name.length>10000 || item.mod.length>200)){
-        status.textContent='请填写事项（最多 10000 字），模块最多 200 字。';
+      const drafts=this.nextDrafts;
+      const items=drafts.length?drafts.map(draft=>this.itemFormValues(draft.inputs,draft.editors)):undefined;
+      const item=deleting || items?undefined:this.itemFormValues();
+      const invalidIndex=(items || (item?[item]:[])).findIndex(row=>!row.name || row.name.length>10000 || row.mod.length>200);
+      if(invalidIndex>=0){
+        const draft=drafts[invalidIndex];
+        status.setAttribute('data-item-validation','');
+        status.textContent=(draft?'第 '+draft.sequence.textContent+' 行':'')+'请填写事项（最多 10000 字），模块最多 200 字。';
+        (drafts[invalidIndex]?.editors || this.itemEditors).name.quill.focus();
         return;
       }
       const scope = plan.weeklySupplement ? {weekly_supplement:true,plan_id:plan.confirmed_id}
         : plan.legacyWeek ? {} : {month:plan.month};
-      const payload={action:deleting?'delete':editing?'update':'add',revision:editing?.revision ?? plan.revision,item,
+      const payload={action:deleting?'delete':editing?'update':'add',revision:editing?.revision ?? plan.revision,...(items?{items}:{item}),
         ...(editing?{source_id:editing.id}:{}),...scope};
-      const key=JSON.stringify([scope,payload.action,payload.source_id,item]);
+      const key=JSON.stringify([scope,payload.action,payload.source_id,items || item]);
       if(this.itemAttempt?.key!==key)this.itemAttempt={key,body:{...payload,operation_id:uuid()}};
       this.savingItem=true;status.textContent='正在保存事项…';this.paint();
       try {
         const number=++this.requestNumber;
         const next=await this.request(plan.legacyWeek || plan.weeklySupplement?'items':'month-items',this.itemAttempt.body,this.controller.signal);
         if(this.closed)return;
-        this.itemAttempt=null;this.resetItemForm();this.itemFormOpen=false;this.accept(next,number);
+        this.resetItemForm();this.itemFormOpen=false;this.accept(next,number);
         this.addItemButton.focus();
       } catch(error) {
         if(this.closed)return;
         if(error.status===401 || error.status===403)this.failed(error);
         else status.textContent=error.message || '事项保存未确认，请重试。';
         if(error.status && error.status<500 && error.status!==429)this.itemAttempt=null;
+        else if(items && this.itemAttempt){
+          this.itemAttempt.unconfirmed=true;
+          status.textContent='保存结果待确认。请重试保存，已写入的事项会自动识别。';
+        }
         if(error.status===409 && editing)status.textContent+=' 请重新选择该事项后修改。';
+        if(error.status===409 && items)this.reconnect();
       } finally {this.savingItem=false;if(!this.closed)this.paint();}
     }
 
@@ -877,9 +922,53 @@
       return row;
     }
 
+    addNextDraft() {
+      const body=this.nextItemRow.parentElement;
+      if(!body)return;
+      const row=this.createNextItemRow();
+      row.dataset.nextDraftRow='';
+      const fields=document.createElement('div');
+      fields.innerHTML=this.itemFieldMarkup();
+      for(const field of [...fields.children])row.querySelector('[data-item-slot="'+field.dataset.itemField+'"]').append(field);
+      const sequence=row.querySelector('[data-item-sequence]');
+      sequence.innerHTML='<span></span><button type="button" class="btn ghost sm" data-next-draft-remove title="移除此行">×</button>';
+      const remove=sequence.querySelector('button');
+      body.append(row);
+      const draft={row,sequence:sequence.firstElementChild,remove,inputs:this.itemFieldInputs(row),editors:this.createItemEditors(row)};
+      draft.baseline=JSON.stringify(this.itemFormValues(draft.inputs,draft.editors));
+      this.nextDrafts.push(draft);
+      remove.addEventListener('click',()=>{
+        const index=this.nextDrafts.indexOf(draft);
+        this.nextDrafts.splice(index,1);
+        this.removeNextDraft(draft);
+        this.clearItemStatus();
+        if(!this.nextDrafts.length){
+          this.resetItemForm();this.itemFormOpen=false;this.paint();
+          this.addItemButton.focus();
+        }else{
+          this.paint();
+          this.nextDrafts[Math.min(index,this.nextDrafts.length-1)].remove.focus();
+        }
+      });
+      this.paint();draft.editors.name.quill.focus();
+    }
+
+    removeNextDraft(draft) {
+      for(const {selection,quill} of Object.values(draft.editors)){
+        selection.hide();
+        quill.scroll.detach();
+      }
+      draft.row.remove();
+    }
+
+    clearNextDrafts() {
+      for(const draft of this.nextDrafts)this.removeNextDraft(draft);
+      this.nextDrafts=[];
+    }
+
     placeItemFields(inNextTable) {
       if(this.itemFieldsInNext===inNextTable)return;
-      for(const field of this.itemForm.querySelectorAll('[data-item-field]')){
+      for(const field of this.singleItemFields){
         const slot=inNextTable && this.nextItemRow.querySelector('[data-item-slot="'+field.dataset.itemField+'"]');
         (slot || this.itemFields).append(field);
       }
@@ -899,7 +988,7 @@
       if(!table){
         this.nextTable.innerHTML=this.renderTable([],false,()=> '');
         table=this.nextTable.querySelector('table');
-        table.createTBody().append(this.nextItemRow);
+        table.createTBody().append(this.nextItemRow,...this.nextDrafts.map(draft=>draft.row));
       }
       const key=JSON.stringify([plan.id,plan.revision,plan.confirmed_id,plan.can_edit,plan.unavailable]);
       if(key===this.nextTableKey)return;
@@ -1331,10 +1420,13 @@
       this.addItemButton.disabled=busy || waiting || !this.online;
       this.addItemButton.textContent=itemPlan?.weeklySupplement?'＋ 新增本周事项':'＋ 增加事项';
       this.itemFormPanel.hidden=!this.itemFormOpen || !itemPlan;
-      this.nextItemRow.hidden=!isNext || this.itemFormPanel.hidden;
+      const batching=this.nextDrafts.length>0;
+      const showDrafts=isNext && !this.itemFormPanel.hidden && batching;
+      const lockedBatch=batching && !!this.itemAttempt?.unconfirmed;
+      this.nextItemRow.hidden=!isNext || this.itemFormPanel.hidden || batching;
       if(isNext && plan){
         const placeholder=this.nextTable.querySelector('.collaboration-empty-row');
-        if(placeholder)placeholder.hidden=!this.nextItemRow.hidden;
+        if(placeholder)placeholder.hidden=!this.nextItemRow.hidden || showDrafts;
         if(!this.nextItemRow.hidden){
           const sequence=this.nextItemRow.querySelector('[data-item-sequence]');
           const editedIndex=plan.items.findIndex(item=>item.source_id===this.editingItem?.id);
@@ -1345,13 +1437,27 @@
       const form=this.itemForm;
       form.querySelector('[data-weekly-item-help]').hidden=!this.openItemFormScope?.startsWith('week:');
       for(const field of form.elements)if(field!==this.addItemButton)field.disabled=busy;
-      for(const {quill,selection} of Object.values(this.itemEditors)){
-        const editable=!!itemPlan?.can_edit && !busy && !this.itemFormPanel.hidden;
+      const editItems=!!itemPlan?.can_edit && !busy && !this.itemFormPanel.hidden && !lockedBatch;
+      this.nextDrafts.forEach((draft,index)=>{
+        draft.row.hidden=!showDrafts;
+        const value=String((plan?.items.length || 0)+index+1);
+        draft.remove.setAttribute('aria-label','移除第 '+value+' 行');
+        if(draft.sequence.textContent!==value)draft.sequence.textContent=value;
+        for(const input of draft.inputs)input.disabled=!editItems;
+        draft.remove.disabled=!editItems;
+      });
+      for(const {quill,selection} of this.allItemEditors()){
+        const editable=editItems;
         if(quill.isEnabled()!==editable)quill.enable(editable);
         quill.root.setAttribute('aria-readonly',String(!editable));
         if(!editable)selection.hide();
       }
-      form.querySelector('[type=submit]').disabled=!itemPlan?.can_edit || !this.online || busy || waiting;
+      const addDraft=form.querySelector('[data-next-draft-add]');
+      addDraft.hidden=!showDrafts;
+      addDraft.disabled=!editItems;
+      const save=form.querySelector('[type=submit]');
+      save.textContent=batching?'保存新增事项':this.editingItem?'保存事项':'添加事项';
+      save.disabled=(!itemPlan?.can_edit && !lockedBatch) || !this.online || busy || waiting;
       form.querySelector('[data-delete-item]').disabled=!itemPlan?.can_edit || !this.online || busy || waiting;
     }
 
@@ -1446,6 +1552,7 @@
     close() {
       this.closed = true;
       this.endAmendment(false);
+      this.clearNextDrafts();
       for(const {selection} of Object.values(this.itemEditors))selection.hide();
       this.footer.remove();
       this.controller.abort();
