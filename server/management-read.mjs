@@ -1,6 +1,7 @@
 import { getProfile, withIdentity } from './database.mjs';
 import { HttpError } from './errors.mjs';
 import { sanitizeSchemeRows } from './scheme-protection.mjs';
+import { visibleCompletionPlanSql } from './completion-sources.mjs';
 
 const forbidden = () => { throw new HttpError(403, '当前账号没有管理查看权限', 'management_read_forbidden'); };
 const invalid = () => { throw new HttpError(400, '管理查看请求格式不正确', 'invalid_management_read'); };
@@ -99,7 +100,7 @@ const completionSql = `SELECT r.created_at,r.id::text AS sort_key,r.project_id,A
     'review_note',r.review_note,'rich_text',r.rich_text,'reviewer_name',r.reviewer_name,'reviewed_at',r.reviewed_at,
     'approved_at',r.approved_at,'history',r.history,'created_at',r.created_at,'updated_at',r.updated_at,
     'can_review',false,'snapshot_only',true,'data_basis','request_snapshot') AS data
-  FROM public.completion_requests r`;
+  FROM public.completion_requests r WHERE ${visibleCompletionPlanSql}`;
 
 const meetingsSql = `SELECT t.created_at,t.id::text AS sort_key,t.project_id,ARRAY[t.project_id] AS scope_project_ids,
   jsonb_build_object('id',t.id,'project_id',t.project_id,'title',t.title,'what',t.what,'progress',t.progress,

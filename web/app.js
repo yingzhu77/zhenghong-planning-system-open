@@ -707,6 +707,9 @@
     return projOf(pid)?.baseline_plan_enabled!==false
       && !S.materials.read.some(function(project){return project.id===pid && project.baseline_plan_enabled===false;});
   }
+  function reportSectionNumber(number, pid) {
+    return '一二三四五'[number-(projectBaselineEnabled(pid)?1:2)];
+  }
   function ptype(pid) { var p = projOf(pid); return (p && p.project_type) || 'res'; }
   function isCom(pid) { return ptype(pid) === 'com'; }
   function comMeta(pid) { var p = projOf(pid); return (p && p.biz_meta) || {}; }
@@ -717,7 +720,7 @@
   }
   function bizOf(r) { return (r && r.biz) || {}; }
   /* ① 本月核心节点计划 */
-  function nodesOf(r) { var b = bizOf(r); return Array.isArray(b.nodes) ? b.nodes : []; }
+  function nodesOf(r) { var b = bizOf(r); return projectBaselineEnabled(r.project_id) && Array.isArray(b.nodes) ? b.nodes : []; }
   /* ② 当月计划填报（模块 / 事项 / 完成时间 / 当前进展） */
   function itemsOf(r) { var b = bizOf(r); return Array.isArray(b.items) ? b.items : []; }
   /* ④ 工作面移交事项 */
@@ -806,6 +809,7 @@
   }
 
   function msOf(pid) {
+    if(!projectBaselineEnabled(pid))return [];
     return S.milestones.filter(function (m) { return m.project_id === pid; })
       .sort(function (a, b) { return (a.sort_order || 0) - (b.sort_order || 0); });
   }
@@ -878,7 +882,7 @@
     myProjects().forEach(function (p) { ids[p.id] = true; });
     var disc = myDisc(), hongfangLines = ids.hf ? myBizLines('hf') : [];
     return S.milestones.filter(function (m) {
-      if (!ids[m.project_id]) return false;
+      if (!ids[m.project_id] || !projectBaselineEnabled(m.project_id)) return false;
       if (m.project_id==='hf' && m.biz_line) return hongfangLines.indexOf(m.biz_line)>=0;
       if (!disc) return true;
       return (m.line || '') === disc;
@@ -1303,7 +1307,8 @@
     var results=await Promise.all([archive,management]);
     if(epoch!==dataEpoch || navigation!==pageNavigation)return false;
     S.materials.archive=Array.isArray(results[0]?.data)?results[0].data:[];
-    S.materials.read=Array.isArray(results[1]?.data?.projects)?results[1].data.projects:[];
+    S.materials.readReady=Array.isArray(results[1]?.data?.projects);
+    S.materials.read=S.materials.readReady?results[1].data.projects:[];
     S.materials.errors=results.filter(function(r){return r?.error;}).map(function(r){return r.error.message;});
     return true;
   }
@@ -1316,7 +1321,11 @@
     }
     if(state.sharing!==state.project)state.sharing='';
     if(state.overview!==state.project)state.overview='';
-    if(plan)S.view=materialRoute('mline',state.project) || 'mline';
+    if(plan && !state.project){
+      S.view='projectArchive';
+      return resolveMaterialsView();
+    }
+    if(plan)S.view=materialRoute('mline',state.project);
     else S.archiveTarget={project:state.project,item:target?.item || ''};
   }
   function materialHeader(plan, library) {
@@ -1587,7 +1596,7 @@
       unassignedHtml:function(pid,commercial){var rows=window.PlanningWindows?window.PlanningWindows.scopedMilestones(S.milestones,{projectId:pid,commercial:commercial,
         window:overviewRollingWindow([]),includeUnassigned:true,keyOnly:false}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
         return rows.length?overviewNodeHtml([],pid,null,commercial):'';}});
-    if (window.CompletionReview) window.CompletionReview.configure({S:S,esc:esc,request:reporterRequest,loadData:loadData,
+    if (window.CompletionReview) window.CompletionReview.configure({S:S,esc:esc,request:reporterRequest,loadData:loadData,baselineEnabled:projectBaselineEnabled,
       richItem:richItem,richCopy:richCopy,richCollect:richCollect,
       render:function(){renderShell(true);},toast:toast,flush:snapDraft,saveDraft:saveDraft,
       recognition:recognitionFromCurrentReport,queryCompletions:queryCompletions,loadMoreCompletions:loadMoreCompletions,
@@ -2458,7 +2467,7 @@
   function renderWeeklyCoordination() {
     var room=activeWeeklyCoordination();
     var ready=room?.status==='ready',published=room?.status==='published';
-    var html='<section class="card plan-form-section" data-weekly-coordination data-personal-rich-editor><div class="cardhd plan-section-head"><h3>三、需要协调事项</h3></div>';
+    var html='<section class="card plan-form-section" data-weekly-coordination data-personal-rich-editor><div class="cardhd plan-section-head"><h3>'+reportSectionNumber(3,S.pmProject)+'、需要协调事项</h3></div>';
     if(published){
       var report=room.report;
       if(window.ZHRichText)window.ZHRichText.attach(report);
@@ -2727,7 +2736,7 @@
     var week=window.PlanningWindows.periodStart(period);
     var key=inlineCollaborationKey();
     return {mode:settings?'settings':'editor',scope:scope,uid:S.uid,period:period,shareLive:week===window.PlanningWindows.periodStart(currentPeriod()),
-      week:week,
+      week:week, monthlyHeading:reportSectionNumber(2,S.pmProject)+'、当月计划填报',
       attachmentIds:function(){return window.ReportAttachments ? window.ReportAttachments.ids() : [];},
       attachmentBusy:attachmentBusy,
       amendmentProjectName:projName,
@@ -2992,8 +3001,8 @@
         +'<div data-weekly-collaboration data-inline-key="'+esc(inlineCollaborationKey())+'"></div>'
         +renderWeeklyCoordination()+coordinationHistoryHtml()
         +(window.ReporterTasks?window.ReporterTasks.formHtml(S.inlineFollowups?.scope===followupDraftScope()
-          ?{...S.inlineFollowups,conflict:Boolean(S.followupSync?.conflicts?.length)}:{status:'loading'}):'')
-        +(window.ReportAttachments?window.ReportAttachments.formHtml():'')
+          ?{...S.inlineFollowups,conflict:Boolean(S.followupSync?.conflicts?.length)}:{status:'loading'},reportSectionNumber(4,pid)):'')
+        +(window.ReportAttachments?window.ReportAttachments.formHtml(reportSectionNumber(5,pid)):'')
         +'<div data-weekly-collaboration-footer></div>'
         :'<p class="notice" role="status">'+(collaboration==='futureUnavailable'?'该项目专业尚未开放这周的协同填报，请切换项目、专业或报告周期。'
           :collaboration==='excluded'?'本周由管理员指定的协同人员填报。':'本周填报权限读取失败，请刷新重试。')+'</p>')
@@ -3013,7 +3022,7 @@
       + (commercial && sameWeekOther.length ? '<p class="muted">本期其它模块已报：' + sameWeekOther.map(function (r) { return esc(r.line || '综合'); }).join('、') + '</p>' : '') + '</div></details>'
 
       + corePlanHtml
-      + '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>二、当月计划填报</h3><button type="button" class="btn ghost sm" onclick="App.openReportReference()">查看其他专业填报</button></div>'
+      + '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>'+reportSectionNumber(2,pid)+'、当月计划填报</h3><button type="button" class="btn ghost sm" onclick="App.openReportReference()">查看其他专业填报</button></div>'
       + (window.MonthlyPlans?window.MonthlyPlans.toolbarHtml():'')
       + (window.MonthlyPlans && separateMonthEditor?window.MonthlyPlans.plannerHtml():'')
       + (separateMonthEditor?'<h4 class="subh">'+(professionalPMScope()?'本周专业进展 · '+esc(S.pmLine):'本周综合进展 · 保留原统一填报')+'</h4>':'')
@@ -3023,10 +3032,10 @@
       +'<th scope="col" class="filing-progress">当周进展</th><th scope="col" class="filing-actual">实际完成时间</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>'
       + (!monthLocked?'<div class="plan-row-actions"><button type="button" class="btn ghost sm" onclick="App.addBizItem()">＋ 增加事项</button></div>':'')+'</section>'
       + (window.MonthlyPlans && !separateMonthEditor?window.MonthlyPlans.plannerHtml():'')
-      + '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>三、需要协调事项</h3></div>' + '<p class="muted">提交本期周报后，送达协调对象。</p>' + coordHtml
+      + '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>'+reportSectionNumber(3,pid)+'、需要协调事项</h3></div>' + '<p class="muted">提交本期周报后，送达协调对象。</p>' + coordHtml
       + '<div class="plan-row-actions"><button type="button" class="btn ghost sm" onclick="App.addCoord()">＋ 增加一行</button></div></section>'+coordinationHistoryHtml()
-      + (window.ReporterTasks ? window.ReporterTasks.formHtml() : '')
-      + (window.ReportAttachments ? window.ReportAttachments.formHtml() : '')
+      + (window.ReporterTasks ? window.ReporterTasks.formHtml(undefined,reportSectionNumber(4,pid)) : '')
+      + (window.ReportAttachments ? window.ReportAttachments.formHtml(reportSectionNumber(5,pid)) : '')
       + planFormActions(cur, commercial) + '</div></div>';
   }
 
@@ -3097,7 +3106,7 @@
     }).join('');
     var swap = '';
     if (withSwap) {
-      var mp = reportingProjects();
+      var mp = reportingProjects().filter(function(project){return projectBaselineEnabled(project.id);});
       if (mp.length > 1) {
         swap = '<div style="max-width:340px;margin-bottom:12px"><label>切换项目查看基线</label>'
           + '<select onchange="App.switchProject(this.value)">'
@@ -3114,6 +3123,7 @@
   }
 
   function viewBase() {
+    if(!projectBaselineEnabled(S.pmProject))return viewMyProjects();
     return baseCard(S.pmProject, true)
       + '<div class="card"><h3>说明</h3><div class="muted">基线只用于「提醒该想什么」。计划本身可以调整，但每一次调整都应当在周报里说明原因——这才是训练。</div></div>';
   }
@@ -3300,7 +3310,7 @@
       +(window.CompletionReview?.renderInitiatedQueue() || '')+'</div></details>';
   }
   function reporterNodeSectionHtml(pid) {
-    if(!window.CompletionReview || !S.profile || S.profile.role!=='pm')return '';
+    if(!projectBaselineEnabled(pid) || !window.CompletionReview || !S.profile || S.profile.role!=='pm')return '';
     var rows=[],used=Object.create(null);
     var reports=(S.reports || []).filter(function(r){return r.project_id===pid && r.author_id===S.uid && myProfessionalScopeReport(r,pid) && (!isCom(pid) || canReportBizLine(r.line,pid));})
       .sort(function(a,b){return String(b.updated_at || b.submitted_at || '').localeCompare(String(a.updated_at || a.submitted_at || ''));});
@@ -3323,7 +3333,8 @@
   }
 
   function viewReporterOverview(pid,report,status,room) {
-    var commercial=isCom(pid), items=report?itemsOf(report):[], nodes=report?(commercial?nodesOf(report):pickedNodes(report)):[];
+    var commercial=isCom(pid), hasBaseline=projectBaselineEnabled(pid);
+    var items=report?itemsOf(report):[], nodes=report && hasBaseline?(commercial?nodesOf(report):pickedNodes(report)):[];
     var planItems=items.filter(function(item){return String(item?.name || '').trim();});
     var stats={done:0,doing:0,overdue:0,todo:0};
     planItems.forEach(function(item){stats[itemState(item)]++;});
@@ -3345,8 +3356,8 @@
       +'<div class="kpi red"><b>'+stats.overdue+'</b><span>已过完成时间</span></div>'
       +'<div class="kpi"><b>'+stats.todo+'</b><span>未启动</span></div>'
       +(commercial?'<div class="kpi amber"><b>'+planItems.filter(function(item){return itemState(item)!=='done' && item.due && String(item.due).slice(0,10)<=addDays(todayISO(),7);}).length+'</b><span>未来 7 天到期</span></div>'
-        :'<div class="kpi red"><b>'+nodes.filter(function(node){return node.d>=15;}).length+'</b><span>偏差 ≥15 天</span></div>')
-      +'<div class="kpi"><b>'+nodes.length+'</b><span>周报节点</span></div></div></div>'
+        :hasBaseline?'<div class="kpi red"><b>'+nodes.filter(function(node){return node.d>=15;}).length+'</b><span>偏差 ≥15 天</span></div>':'')
+      +(hasBaseline?'<div class="kpi"><b>'+nodes.length+'</b><span>周报节点</span></div>':'')+'</div></div>'
       +leaderPmCard(pid,!commercial)
       +reporterNodeSectionHtml(pid)+reportNodes;
   }
@@ -3361,19 +3372,20 @@
   }
   function reportSnapshotHtml(r, options) {
     if (window.ZHRichText) window.ZHRichText.attach(r);
+    var pid=options?.projectId || r.project_id, hasBaseline=projectBaselineEnabled(pid), commercial=isCom(pid);
     function section(title, content) { return '<h4 class="subh">' + title + '</h4><div class="revision-content">' + (content || '<span class="muted">未填写</span>') + '</div>'; }
     function list(items, describe) { return (items || []).map(function (x) { return '<div>· ' + describe(x) + '</div>'; }).join(''); }
     var html = '<div class="hint">填报人：' + esc(r.author_name || '—') + ' · ' + esc(r.line || LINE_ALL)
       + ' · 保存时间：' + esc(fmtTime(r.updated_at || r.submitted_at)) + '</div>';
     if(r.report_scope_id)html+='<p class="notice" data-report-scope="'+esc(r.report_scope_id)+'">统一范围报告：'+esc(reportScopeTitle(r))+' · 成员项目：'
       +esc((r.scope_project_ids || []).map(projName).join('、'))+'。本页显示原保存的整组内容，各事项按原记录标明来源。</p>';
-    if (isCom(r.project_id) || bizOf(r).form_version === 2 || bizOf(r).weekly_collaboration) {
-      if(options?.draft && r.baseline_window)html+=section('项目全景计划滚动节点计划','<p class="muted">'
+    if (commercial || bizOf(r).form_version === 2 || bizOf(r).weekly_collaboration) {
+      if(hasBaseline && options?.draft && r.baseline_window)html+=section('项目全景计划滚动节点计划','<p class="muted">'
         +esc(r.baseline_window.start+' 至 '+r.baseline_window.end)+'</p>'+list(r.baseline_nodes,function(node){
         return esc(node.name)+reportItemSourceHtml(r,node)+' · 计划：'+esc(sd(node.plan))
           +(node.forecast?' · 预计：'+esc(sd(node.forecast)):'')+(node.standard?'<br>完成标准：'+esc(node.standard):'');
       }));
-      html += section('本月核心节点', list(nodesOf(r), function (n) {
+      if(hasBaseline)html += section('本月核心节点', list(nodesOf(r), function (n) {
         return richItem(n, 'name') + reportItemSourceHtml(r,n) + ' · 计划：' + esc(sd(n.plan)) + '<br>进展：' + richItem(n, 'prog', n.prog || '未填写');
       }));
       html += section('当月计划事项', options && options.reference
@@ -3386,13 +3398,13 @@
         return richItem(x, 'name') + reportItemSourceHtml(r,x) + ' · ' + richItem(x,'mod') + ' · 计划完成时间：' + esc(sd(x.due)) + (itemActualDate(r,x)?' · 实际完成时间：'+esc(sd(itemActualDate(r,x))):'') + '<br>进展：' + richItem(x, 'prog', x.prog || '未填写')+(x.blocker?'<br>遇到卡点：'+richItem(x,'blocker'):'');
       }));
       html += section('工作面移交', list(handoverOf(r), function (x) { return richItem(x, 'what') + reportItemSourceHtml(r,x) + ' → ' + esc(x.to || '未指定') + ' · ' + esc(sd(x.due)); }));
-      if(!isCom(r.project_id)){
+      if(!commercial){
         var legacyNodes=pickedNodes(r);
-        if(legacyNodes.length)html+=section('既有研判节点',list(legacyNodes,function(n){return richItem(n,'name')+reportItemSourceHtml(r,n)+' · '+esc(sd(n.plan))+' → '+esc(sd(n.forecast))+' · '+esc(devText(n.d))+'<br>'+richItem(n,'reason');}));
+        if(hasBaseline && legacyNodes.length)html+=section('既有研判节点',list(legacyNodes,function(n){return richItem(n,'name')+reportItemSourceHtml(r,n)+' · '+esc(sd(n.plan))+' → '+esc(sd(n.forecast))+' · '+esc(devText(n.d))+'<br>'+richItem(n,'reason');}));
         html+=overviewLegacyHtml(r);
       }
     } else {
-      html += section('本期研判节点', list(pickedNodes(r), function (n) {
+      if(hasBaseline)html += section('本期研判节点', list(pickedNodes(r), function (n) {
         return richItem(n, 'name') + reportItemSourceHtml(r,n) + ' · ' + esc(sd(n.plan)) + ' → ' + esc(sd(n.forecast)) + ' · ' + esc(devText(n.d)) + '<br>' + richItem(n, 'reason');
       }));
       html += section('本周实质性变化', richItem(r, 'change_text'));
@@ -3427,7 +3439,7 @@
       var version = versions[i], author = S.members.filter(function (member) { return member.user_id === version.by; })[0];
       html += '<details class="revision"><summary>历史版本 ' + (i + 1) + (i === 0 ? ' · 最早留存内容' : '') + '</summary>'
         + '<div class="hint">替换时间：' + esc(fmtTime(version.at)) + ' · 修改人：' + esc(author ? author.name : version.by || '—') + '</div>'
-        + professionalOverviewButton(r,version.data) + reportSnapshotHtml(version.data) + '</details>';
+        + professionalOverviewButton(r,version.data) + reportSnapshotHtml(version.data,{projectId:r.project_id}) + '</details>';
     }
     return html;
   }
@@ -3441,13 +3453,14 @@
 
     /* 商业项目：按模块看历史，列的是商业那五块的实际内容 */
     if (com) {
+      var hasBaseline=projectBaselineEnabled(pid);
       var crows = mine.map(function (r) {
         var st = itemStat(r), nd = nodesOf(r), hd = handoverOf(r);
         var co = (r.coord_items || []).filter(function (x) { return x.who || x.what; });
         return '<tr><td><b>' + esc(r.period) + '</b>' + professionalOverviewButton(r,r) + reportHistoryButton(r) + '</td>'
           + '<td>' + esc(r.line || LINE_ALL) + '<div class="muted" style="margin-top:3px">' + esc(r.author_name || '') + '</div></td>'
           + '<td>' + badge(r.status) + '</td>'
-          + '<td>' + (nd.length ? nd.map(function (x) { return '· ' + richItem(x, 'name') + (x.plan ? '（' + esc(sd(x.plan)) + '）' : ''); }).join('<br>') : '<span class="muted">—</span>') + '</td>'
+          + (hasBaseline?'<td>' + (nd.length ? nd.map(function (x) { return '· ' + richItem(x, 'name') + (x.plan ? '（' + esc(sd(x.plan)) + '）' : ''); }).join('<br>') : '<span class="muted">—</span>') + '</td>':'')
           + '<td>' + (st.total ? st.total + ' 项' + (st.overdue ? '<div class="red" style="margin-top:3px">已过完成时间 ' + st.overdue + ' 项</div>' : '') : '<span class="muted">—</span>') + '</td>'
           + '<td>' + (co.length ? co.map(function (x) { return esc(x.who || '未指定'); }).join('、') : '<span class="muted">—</span>') + '</td>'
           + '<td>' + (hd.length ? hd.map(function (x) { return '· ' + richItem(x, 'what') + (x.to ? ' → ' + esc(x.to) : ''); }).join('<br>') : '<span class="muted">—</span>') + '</td>'
@@ -3456,7 +3469,7 @@
       return '<div class="card"><div class="cardhd"><h2 style="margin:0">历史直报 · ' + esc(projName(pid)) + ' <span class="chip biz">商业</span></h2>'
         + '<span class="hint" style="margin:0">共 ' + mine.length + ' 期 · 按模块展示已保存内容</span></div>'
         + '<div class="tablewrap"><table><thead><tr><th style="width:9%">周期</th><th style="width:11%">模块</th>'
-        + '<th style="width:6%">状态</th><th style="width:20%">本月核心节点</th><th style="width:11%">当月计划事项</th>'
+        + '<th style="width:6%">状态</th>'+(hasBaseline?'<th style="width:20%">本月核心节点</th>':'')+'<th style="width:11%">当月计划事项</th>'
         + '<th style="width:10%">需要协调</th><th style="width:20%">工作面移交</th><th style="width:8%">提交时间</th></tr></thead>'
         + '<tbody>' + crows + '</tbody></table></div></div>';
     }
@@ -3591,6 +3604,7 @@
       return '<option value="' + esc(p.id) + '" ' + (S.filters.project === p.id ? 'selected' : '') + '>' + esc(p.name) + '</option>';
     }).join('');
 
+    var showCommercialNodes=list.some(function(p){return projectBaselineEnabled(p.id);});
     var cards, filters, thead;
     if (com) {
       var totItems = 0, overdueN = 0, handN = 0, unready = 0, openDays = all.length ? daysToOpen(all[0].id) : null;
@@ -3609,7 +3623,7 @@
         + '<div><label>状态</label><select onchange="App.filter(\'status\',this.value)">'
         + ['', '正常', '关注', '异常', '未填报'].map(function (s) { return '<option value="' + s + '" ' + (S.filters.status === s ? 'selected' : '') + '>' + (s || '全部状态') + '</option>'; }).join('')
         + '</select></div>';
-      thead = '<th style="width:11%">项目 / 模块进度</th><th style="width:15%">本月核心节点</th><th style="width:6%">状态</th><th style="width:7%">开业倒计时</th>'
+      thead = '<th style="width:11%">项目 / 模块进度</th>'+(showCommercialNodes?'<th style="width:15%">本月核心节点</th>':'')+'<th style="width:6%">状态</th><th style="width:7%">开业倒计时</th>'
         + '<th style="width:13%">当月计划事项</th><th style="width:15%">已过完成时间的事项</th><th style="width:13%">工作面移交</th><th style="width:9%">协调对象</th><th style="width:7%">本期</th>';
     } else {
       var ab = all.filter(function (p) { return statusOf(p.id) === '异常'; }).length;
@@ -3670,7 +3684,7 @@
             return '<tr>'
               + '<td><b>' + esc(p.name) + '</b> <span class="chip biz">商业</span>' + projectDetailButton(p.id)
               + '<div class="muted" style="margin-top:4px">' + (dOpen !== null ? '距开业 ' + dOpen + ' 天' : '开业目标未设') + ' · 模块 ' + cs.st.reported + '/' + cs.st.total + '</div></td>'
-              + '<td>' + nodeTxt + '</td>'
+              + (showCommercialNodes?'<td>'+(projectBaselineEnabled(p.id)?nodeTxt:'')+'</td>':'')
               + '<td>' + badge(statusOf(p.id)) + '</td>'
               + '<td>' + '<span class="muted">商业：倒计时</span><br>' + (dOpen !== null ? (dOpen >= 0 ? dOpen + ' 天' : '已过 ' + Math.abs(dOpen) + ' 天') : '—') + '</td>'
               + '<td>' + (cs.items.length
@@ -3976,10 +3990,10 @@
         : dOpen >= 0 ? '距 ' + esc(meta.open_date) + ' 正式开业' : '开业目标日已过 ' + Math.abs(dOpen) + ' 天') + '</b>'
       + '<span>' + (meta.mall_area ? '商业 ' + esc(meta.mall_area) : '') + (meta.units ? ' · ' + esc(meta.units) : '')
       + (meta.invest ? ' · 投资 ' + esc(meta.invest) : '') + '</span></div></div>'
-      + fact('一、本月核心节点计划', nodeTxt)
-      + fact('二、当月计划事项', itemTxt)
-      + fact('三、需要协调', coordTxt)
-      + fact('四、工作面移交', handTxt)
+      + (projectBaselineEnabled(p.id)?fact('一、本月核心节点计划', nodeTxt):'')
+      + fact(reportSectionNumber(2,p.id)+'、当月计划事项', itemTxt)
+      + fact(reportSectionNumber(3,p.id)+'、需要协调', coordTxt)
+      + fact(reportSectionNumber(4,p.id)+'、工作面移交', handTxt)
       + '<h4 class="subh">项目总评价</h4>' + pzoReviewHtml(p.id)
       + briefSectionInner(p.id, 'pzo_note', canWritePzo())
       + (canWriteCeo() || briefsOf(p.id, 'ceo_brief').length
@@ -4215,10 +4229,10 @@
       +'<p class="professional-overview-context">'+esc(reportScopeTitle(row)+' · '+(row.line || LINE_ALL)+' · '+row.period)+'</p>'
       +'<p class="hint">'+esc((row.author_name || '填报人未记录')+' · 版本 '+version.number+' · '+fmtTime(row.updated_at || row.submitted_at))+'</p>'
       +controls+'<div class="overview-report-grid overview-report-sections">'
-      +'<section><h4>一、核心节点计划</h4>'+professionalOverviewNodes(row,commercial)+'</section>'
-      +'<section><h4>二、当月计划填报</h4>'+overviewSavedPlanHtml([row],commercial)+'</section>'
-      +'<section><h4>三、需要协调</h4>'+overviewCoordHtml([row],row.project_id,row.line,commercial)+'</section>'
-      +'<section><h4>四、其他事项</h4>'+overviewOtherHtml([row],row.project_id,row.line,commercial)+'</section>'
+      +(projectBaselineEnabled(report.project_id)?'<section><h4>一、核心节点计划</h4>'+professionalOverviewNodes(row,commercial)+'</section>':'')
+      +'<section><h4>'+reportSectionNumber(2,report.project_id)+'、当月计划填报</h4>'+overviewSavedPlanHtml([row],commercial)+'</section>'
+      +'<section><h4>'+reportSectionNumber(3,report.project_id)+'、需要协调</h4>'+overviewCoordHtml([row],row.project_id,row.line,commercial)+'</section>'
+      +'<section><h4>'+reportSectionNumber(4,report.project_id)+'、其他事项</h4>'+overviewOtherHtml([row],row.project_id,row.line,commercial)+'</section>'
       +professionalOverviewHandover(row,commercial)+overviewLegacyHtml(row)
       +'<section><h4>填报附件</h4>'+overviewAttachmentHtml(row)+'</section></div></article>';
   }
@@ -4229,10 +4243,10 @@
       +' · '+esc(r.line || LINE_ALL)+(r.updated_at || r.submitted_at?' · '+esc(fmtTime(r.updated_at || r.submitted_at)):'')
       +reportHistoryButton(r)+'</div>';}).join('')+'<div class="overview-report-grid overview-report-sections">'
       +(projectBaselineEnabled(pid)?'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+overviewNodeHtml(reports,pid,line,commercial)+'</section>':'')
-      +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+overviewPlanHtml(reports,pid,line,commercial)+'</section>'
+      +'<section class="overview-monthly-plans"><h4>'+reportSectionNumber(2,pid)+'、当月计划填报</h4>'+overviewPlanHtml(reports,pid,line,commercial)+'</section>'
       +(!skipMeetings && !overviewHistorical() && window.OverviewMeetings?window.OverviewMeetings.html(pid,line,commercial,knownLines || (commercial?businessLinesForProject(pid):DISCIPLINES)):'')
-      +'<section class="overview-coordination"><h4>三、需要协调</h4>'+overviewCoordHtml(reports)+'</section>'
-      +'<section class="overview-other"><h4>四、其他事项</h4>'+overviewOtherHtml(reports)+'</section></div>'
+      +'<section class="overview-coordination"><h4>'+reportSectionNumber(3,pid)+'、需要协调</h4>'+overviewCoordHtml(reports)+'</section>'
+      +'<section class="overview-other"><h4>'+reportSectionNumber(4,pid)+'、其他事项</h4>'+overviewOtherHtml(reports)+'</section></div>'
       +reports.map(function(r){var legacy=overviewLegacyHtml(r);return legacy?overviewRowSource(r,reports.length>1)+legacy:'';}).join('')+'</div>';
   }
   function overviewDiscipline(r) {
@@ -4398,7 +4412,7 @@
       +(commercial && !overviewHistorical() && !S.overviewUI.line && window.OverviewMeetings && window.OverviewMeetings.unassignedHtml?window.OverviewMeetings.unassignedHtml(p.id,commercial,knownLines):'');
     var unassigned=window.PlanningWindows?window.PlanningWindows.scopedMilestones(S.milestones,{projectId:p.id,commercial:commercial,
       window:overviewRollingWindow([]),includeUnassigned:true,keyOnly:false}).filter(function(m){return !window.PlanningWindows.scopeOf(m,commercial);}):[];
-    if(commercial && unassigned.length && !S.overviewUI.line)content+='<section class="overview-unassigned"><h3>待分配专业的基准节点</h3><p class="muted">未分配节点不预填到个人报告；请在节点归属维护中指定专业或商业模块。</p>'+overviewNodeHtml([],p.id,null,commercial)+'</section>';
+    if(commercial && projectBaselineEnabled(p.id) && unassigned.length && !S.overviewUI.line)content+='<section class="overview-unassigned"><h3>待分配专业的基准节点</h3><p class="muted">未分配节点不预填到个人报告；请在节点归属维护中指定专业或商业模块。</p>'+overviewNodeHtml([],p.id,null,commercial)+'</section>';
     if(!commercial && window.OverviewMeetings && window.OverviewMeetings.residentialHtml)content+=window.OverviewMeetings.residentialHtml([p]);
     return '<details class="card overview-project" data-project-id="'+esc(p.id)+'"'+overviewFoldAttrs('project',p.id,'',initial || commercial)+'><summary class="overview-project-head"><span class="overview-project-name">'+esc(p.name)+'</span>'
       +'<span class="muted">'+(commercial?'商业 · '+(S.overviewUI.line || knownLines.length+' 个专业模块'):'住宅 · 分专业填报')+' · 本期 '+rows.length+' 份填报</span>'+overviewFoldHint()+'</summary>'
@@ -4415,7 +4429,7 @@
     var displayGroups=!commercial && window.ReportScopes?window.ReportScopes.groupProjects(list,S.reportScopes,overviewPeriod(),null,S.reports):window.PlanningWindows?window.PlanningWindows.groupProjects(list):list.map(function(p){return {name:p.name,projects:[p]};});
     return '<div class="plan-overview" data-project-type="'+(commercial?'com':'res')+'"><div class="overview-context"><span>'+list.length+' 个子项目 · '+visibleReports.length+' 份所选周期填报</span></div>'
       +(S.profile.role==='ops'?'<div class="actions" style="margin-bottom:12px"><button type="button" class="btn primary" onclick="App.openAdminPlans('+(commercial?'true':'false')+')">批量导入计划</button></div>':'')
-      +(overviewHistorical()?'<p class="notice overview-history-note">往期填报只读，内容按当期保存记录展示；基准节点为当前保留数据按所选周期筛选。</p>':'')
+      +(overviewHistorical()?'<p class="notice overview-history-note">往期填报只读，内容按当期保存记录展示。'+(list.some(function(p){return projectBaselineEnabled(p.id);})?'基准节点按所选周期筛选。':'')+'</p>':'')
       +overviewMonthlySummariesHtml(list,commercial)
       +((!commercial && window.AdminPlanOverview?displayGroups.map(function(g,i){return window.AdminPlanOverview.residential(g,reports,i===0);}):list.map(function(p,i){return overviewProjectHtml(p,reports.filter(function(r){return r.project_id===p.id;}),commercial,i===0);})).join('') || '<div class="card empty">暂无'+(commercial?'商业':'住宅')+'项目。</div>')+'</div>';
   }
@@ -4517,7 +4531,7 @@
       }).join('') + '</div></section>';
   }
   function viewMyLine(projectId) {
-    var disc = myDisc(), projects = myProjects();
+    var disc = myDisc(), projects = myProjects().filter(function(p){return projectBaselineEnabled(p.id);});
     var projectFilter = projectId || S.filters.mlineP || '', mode = S.filters.mlineSort === 'plan' ? 'plan' : 'due';
     if (projectFilter && !projects.some(function (p) { return p.id === projectFilter; })) projectFilter = '';
     var list = lineMilestones().filter(function (m) { return !projectFilter || m.project_id === projectFilter; }).sort(reporterNodeCompare(mode));
@@ -4602,7 +4616,9 @@
 
   function viewLineAdmin() {
     var pfilter = S.filters.lineP || '', lfilter = S.filters.lineL || '';
-    var list = S.milestones.filter(function (m) {
+    var available = S.milestones.filter(function(m){return projectBaselineEnabled(m.project_id);});
+    if(pfilter && !projectBaselineEnabled(pfilter))pfilter='';
+    var list = available.filter(function (m) {
       if (pfilter && m.project_id !== pfilter) return false;
       if (lfilter && (m.line || '') !== lfilter) return false;
       return true;
@@ -4610,10 +4626,10 @@
       return String(projName(a.project_id)).localeCompare(String(projName(b.project_id)))
         || (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
     });
-    var noLine = S.milestones.filter(function (m) { return !m.line; }).length;
+    var noLine = available.filter(function (m) { return !m.line; }).length;
     var discCount = {};
     DISCIPLINES.forEach(function (l) { discCount[l] = 0; });
-    S.milestones.forEach(function (m) { if (m.line && discCount[m.line] !== undefined) discCount[m.line]++; });
+    available.forEach(function (m) { if (m.line && discCount[m.line] !== undefined) discCount[m.line]++; });
 
     var rows = list.map(function (m) {
       return '<tr>'
@@ -4639,7 +4655,7 @@
     return '<div class="card"><div class="cardhd"><h2 style="margin:0">节点归属维护</h2>'
       + '<span class="hint" style="margin:0">自动提取归属用于总览和本周报告；原条线与责任人资料保留</span></div>'
       + '<div class="cards" style="margin-bottom:14px">'
-      + '<div class="stat s-blue"><div class="muted">节点总数</div><div class="n">' + S.milestones.length + '</div></div>'
+      + '<div class="stat s-blue"><div class="muted">节点总数</div><div class="n">' + available.length + '</div></div>'
       + DISCIPLINES.slice(0, 4).map(function (l) {
         return '<div class="stat"><div class="muted">' + esc(l) + '</div><div class="n">' + discCount[l] + '</div></div>';
       }).join('')
@@ -4647,7 +4663,7 @@
       + '</div>'
       + '<div class="filters" style="margin-bottom:14px">'
       + '<div><label>项目</label><select onchange="App.filter(\'lineP\',this.value)"><option value="">全部项目</option>'
-      + S.projects.map(function (p) {
+      + S.projects.filter(function(p){return projectBaselineEnabled(p.id);}).map(function (p) {
         return '<option value="' + esc(p.id) + '"' + (pfilter === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>';
       }).join('') + '</select></div>'
       + '<div><label>专业条线</label><select onchange="App.filter(\'lineL\',this.value)"><option value="">全部条线</option>'
@@ -4743,7 +4759,7 @@
       return window.ZHReporterArchive.render({projects:reporterProjects,pid:reporterPid,tab:S.reporterArchiveTab,embedded:embedded,
         identity:String(S.uid || '')+'|'+dataEpoch,
         catalogs:reporterProjects.map(function(p){return {project_id:p.id,name:p.name,catalog:masterFields(p.id).scheme_catalog};}),
-        fields:masterFields(reporterPid),phases:phasesOf(reporterPid),drawings:drawingsOf(reporterPid),milestones:msOf(reporterPid),
+        fields:masterFields(reporterPid),phases:phasesOf(reporterPid),drawings:drawingsOf(reporterPid),milestones:msOf(reporterPid),baselineEnabled:projectBaselineEnabled(reporterPid),
         helpers:{esc:esc,richItem:richItem,sd:sd,dayDiff:dayDiff,lightOf:lightOf,devTxt:devTxt}});
     }
     var list = fixedPid && isPzo() ? detailProjects() : myProjects();
@@ -4861,12 +4877,12 @@
         + '<span class="hint" style="margin:0">最后一行留空即为新增分期，填了分期名称才会写入</span></div>' : '')
       + '</div>'
 
-      + '<div class="card"><div class="cardhd"><h3>节点计划<span class="chip">' + msOf(pid).length + ' 条</span></h3>'
+      + (projectBaselineEnabled(pid)?'<div class="card"><div class="cardhd"><h3>节点计划<span class="chip">' + msOf(pid).length + ' 条</span></h3>'
       + '<span class="hint" style="margin:0">直接引用节点表，不另行录入；预计时间由各条线在「我的条线」更新</span></div>'
       + '<div class="tablewrap"><table><thead><tr><th style="width:32%">节点</th><th style="width:10%">条线</th>'
       + '<th style="width:12%">层级</th><th style="width:12%">计划</th><th style="width:13%">预计</th>'
       + '<th style="width:10%">偏差</th><th style="width:9%">灯号</th></tr></thead><tbody>'
-      + (msRows || '<tr><td colspan="7" class="empty">暂无节点。</td></tr>') + '</tbody></table></div></div>'
+      + (msRows || '<tr><td colspan="7" class="empty">暂无节点。</td></tr>') + '</tbody></table></div></div>':'')
 
       + '<div class="card"><div class="cardhd"><h3>图纸：项目总图 / 分期图 / 户型图</h3>'
       + '<span class="hint" style="margin:0">支持 PNG、JPEG、GIF、WebP、PDF，单份不超过 8MB；文件保存在本系统，仅有项目权限的已审核账号可查看；更大文件请登记链接</span></div>'
@@ -4939,8 +4955,8 @@
   function nodeDetailData() {
     var state=dataState.nodeStatistics,kind=S.view==='nodesCom'?'com':'res';
     if(!state || !state.ready || state.error || state.scope!==kind)return null;
-    var list = detailProjects().filter(function (p) { return ptype(p.id) === S.ptype; });
-    if (S.filters.project) list = list.filter(function (p) { return p.id === S.filters.project; });
+    var list = detailProjects().filter(function (p) { return ptype(p.id) === S.ptype && projectBaselineEnabled(p.id); });
+    if (S.filters.project && projectBaselineEnabled(S.filters.project)) list = list.filter(function (p) { return p.id === S.filters.project; });
     var rows = [],valid=true,statuses=Object.create(null);
     (S.nodeStatistics || []).forEach(function(row){statuses[row.source_key]=row;});
     list.forEach(function (p) {
@@ -4987,7 +5003,7 @@
       + '<span class="hint" style="margin:0">' + (com ? '商业基准节点；完成状态与项目计划统计采用同一有效审核口径，月计划保留在本期填报第二部分' : '按较计划引导值的偏差排序；完成状态与项目计划统计采用同一有效审核口径') + '</span></div>'
       + '<div class="filters" style="margin-bottom:14px">'
       + '<div><label>项目</label><select onchange="App.filter(\'project\',this.value)"><option value="">' + (com ? '全部商业项目' : '全部住宅项目') + '</option>'
-      + detailProjects().filter(function (p) { return ptype(p.id) === S.ptype; })
+      + detailProjects().filter(function (p) { return ptype(p.id) === S.ptype && projectBaselineEnabled(p.id); })
           .map(function (p) { return '<option value="' + esc(p.id) + '" ' + (S.filters.project === p.id ? 'selected' : '') + '>' + esc(p.name) + '</option>'; }).join('')
       + '</select></div>'
       + '<div><label>范围</label><select onchange="App.filter(\'status\',this.value)">'
@@ -5274,7 +5290,7 @@
       { k: 'dual', v: 'dual', label: '经营双维', pt: 'res', title: '住宅项目 · 经营双维', sub: '纵向＝做得好不好，横向＝做得快不快' },
       { k: 'nodes', v: 'nodes', label: '节点偏差总表', pt: 'res', title: '住宅项目 · 节点偏差总表', sub: '全部关键节点计划与实际对比，含计划版本台账' },
       { g: '商业汇总', k: 'boardCom', v: 'board', label: '弘坊汇总', pt: 'com', title: '商业项目 · 弘坊汇总', sub: '各模块当期工作、过期事项、工作面移交与协调需求' },
-      { k: 'nodesCom', v: 'nodes', label: '节点偏差总表', pt: 'com', title: '商业项目 · 节点偏差总表', sub: '弘坊开业倒排节点的计划与实际对比' },
+      { k: 'nodesCom', v: 'nodes', label: '节点偏差总表', pt: 'com', title: '商业项目 · 节点偏差总表', sub: '商业项目节点的计划与实际对比' },
       { k: 'presCom', v: 'presCom', label: '报总裁浏览版（商业）', pt: 'com', title: '报总裁浏览版 · 商业项目一览', sub: '弘坊各专业当期填报一览（多专业提报）；总裁可写总裁交代' },
       { k: 'presPzo', v: 'presPzo', label: '报项目总浏览版', pt: 'com', title: '商业项目 · 报项目总浏览版', sub: '弘坊各专业当期填报一览，供项目总评价与批示' },
       { g: '协同与配置', k: 'coord', v: 'coord', label: '协调与支持', pt: '', title: '协调与支持', sub: '按协调对象聚合，供周例会直接使用' },
@@ -5288,8 +5304,12 @@
   }
 
   function canUseProjectPlan() {
-    return canReadArchive() && (localMaterialProjects().some(function(project){return projectBaselineEnabled(project.id);})
-      || canReadManagement() && S.profile.viewer_access!=='materials');
+    if(!canReadArchive())return false;
+    if(localMaterialProjects().some(function(project){return projectBaselineEnabled(project.id);}))return true;
+    if(!canReadManagement() || S.profile.viewer_access==='materials')return false;
+    var managed = S.materials.readReady ? S.materials.read : window.ManagementReader?.projects?.() || [];
+    return managed.some(function(project){return project.baseline_plan_enabled!==false;})
+      || !S.materials.readReady && !managed.length;
   }
   function planningNavItems() {
     var role=S.profile.role, items, archiveItems=canReadArchive() ? [
@@ -5659,6 +5679,7 @@
     view: async function (v, archiveTarget, materialProject) {
       if (attachmentBusy()) return;
       if(['master','library','managementArchive','managementLibrary'].includes(v))v='projectArchive';
+      if(isProjectPlanView(v) && materialProject && !projectBaselineEnabled(materialProject))v='projectArchive';
       if(isProjectPlanView(v) && !canUseProjectPlan())return;
       if((isProjectArchiveView(v) || S.archiveOnly || S.profile?.role==='viewer') && (!S.profile || !planningNavItems().some(function(item){return item.k===v;})))return;
       function updateView(target) {
@@ -5775,6 +5796,7 @@
 
       /* 商业汇总导出：一行 = 一个模块一期的填报 */
       if (com) {
+        var showCommercialNodes=list.some(function(p){return projectBaselineEnabled(p.id);});
         var crows = [];
         list.forEach(function (p) {
           var dOpen = daysToOpen(p.id);
@@ -5784,7 +5806,7 @@
             crows.push([
               p.name, r.line || '综合', r.author_name || '', statusOf(p.id),
               dOpen !== null ? dOpen + ' 天' : '',
-              nd.map(function (x) { return x.name + (x.plan ? '（' + sd(x.plan) + '）' : '') + (x.prog ? '：' + x.prog : ''); }).join('；'),
+              ...(showCommercialNodes?[nd.map(function (x) { return x.name + (x.plan ? '（' + sd(x.plan) + '）' : '') + (x.prog ? '：' + x.prog : ''); }).join('；')]:[]),
               it.map(function (x) { return x.name + (x.due ? '（' + sd(x.due) + '）' : '') + (x.prog ? '：' + x.prog : ''); }).join('；'),
               od.map(function (x) { return x.name + '（' + sd(x.due) + '）'; }).join('；'),
               hd.map(function (x) { return x.what + (x.to ? '→' + x.to : '') + (x.due ? '（' + sd(x.due) + '）' : ''); }).join('；'),
@@ -5800,7 +5822,7 @@
         if (!crows.length) return toast('商业项目本期尚无填报，无可导出内容', 'err');
         return exportTable('正弘周度直报_商业汇总_' + stamp() + '.csv', [
           '项目', '模块', '填报人', '状态', '开业倒计时',
-          '本月核心节点', '当月计划事项', '已过完成时间的事项', '工作面移交',
+          ...(showCommercialNodes?['本月核心节点']:[]), '当月计划事项', '已过完成时间的事项', '工作面移交',
           '协调与支持需求', '事项级需协调', '模块进度', '更新时间'
         ], crows);
       }
@@ -6606,7 +6628,7 @@
       var followups = window.ReporterTasks ? window.ReporterTasks.rows() : S.followupRows || [];
       var attachmentIds=window.ReportAttachments?window.ReportAttachments.ids():S.attachmentIds || [];
       if (!nodes.length && !items.length && !hand.length && !coords.length && !followups.length && !attachmentIds.length) {
-        return toast('本期还没有任何内容，请至少填写一个核心节点、一条计划事项或一项协调需求', 'err');
+        return toast(projectBaselineEnabled(pid)?'本期还没有任何内容，请至少填写一个核心节点、一条计划事项或一项协调需求':'本期还没有任何内容，请填写计划事项、协调需求或待办反馈', 'err');
       }
       var nodeItems = nodes.map(function (x) {
         var old = (prior.node_items || []).filter(function (n) {return n.name === x.name;})[0] || {};

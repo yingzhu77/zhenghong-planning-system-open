@@ -163,7 +163,7 @@
     if(p.data){
       if(route==='managementArchive')body+=p.project?archive(p):'<div class="card empty">没有可查看的项目。</div>';
       else if(route==='managementProjectPlan')body+=cfg.projectPlan((p.data.archive?.milestones || []).filter(function(row){return row.project_id===p.project;}),false);
-      else body+=(route==='managementPlans'?'<p class="management-reader-basis">按月份查看已确认月计划及关联的已提交周进展。核心节点可在「项目资料 → 项目计划」查看。</p>':route==='managementCoord'?'<p class="management-reader-basis">报告来源展示当前周的协调需求与工作面移交；独立协调展示已保存记录。未明确归属项目的记录仍标注“未指定项目”，并按报告候选项目范围参与筛选。</p>':route==='managementCompletion'?'<p class="management-reader-basis">以下为申报时事项快照和已保存的审核状态、说明及历史记录。</p>':'')
+      else body+=(route==='managementPlans'?'<p class="management-reader-basis">按月份查看已确认月计划及关联的已提交周进展。</p>':route==='managementCoord'?'<p class="management-reader-basis">报告来源展示当前周的协调需求与工作面移交；独立协调展示已保存记录。未明确归属项目的记录仍标注“未指定项目”，并按报告候选项目范围参与筛选。</p>':route==='managementCompletion'?'<p class="management-reader-basis">以下为申报时事项快照和已保存的审核状态、说明及历史记录。</p>':'')
         +(p.data.rows.length?p.data.rows.map(function(row){return route==='managementPlans'?plan(row):record(row,route);}).join(''):'<div class="card empty">'+(route==='managementPlans'?'当前月份和项目范围暂无已确认月计划。':'当前范围暂无已保存记录。')+'</div>')
         +(p.data.has_more?'<div class="management-reader-more"><button class="btn" type="button" onclick="ManagementReader.more()"'+(p.busy?' disabled':'')+'>加载更多记录</button></div>':'');
     }else if(!p.busy && !p.error)body+='<div class="card empty">尚未读取资料，请刷新。</div>';

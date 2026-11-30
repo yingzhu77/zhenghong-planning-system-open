@@ -64,6 +64,11 @@ export function milestoneCompletionSource(row) {
     source_id: row.id, milestone_done: done
   });
 }
+
+export const visibleCompletionPlanSql = `(
+  (kind <> 'milestone' AND NOT (kind = 'plan' AND split_part(source_key, ':', 1) = 'plan' AND split_part(source_key, ':', 4) = 'nodes'))
+  OR app_private.baseline_plan_enabled(project_id)
+)`;
 function sourceFormat(value, path, what) {
   const delta = value?.v === 1 ? value.fields?.[path] : undefined;
   if (!delta) return {};
@@ -119,7 +124,7 @@ async function resolveOwner(client, user, parsed, forOwnerId, cache) {
     return member ? { ...member, status: 'approved' } : undefined;
   });
   if (owner?.status !== 'approved' || owner.role !== 'pm') forbidden();
-  const project = await cached(cache, 'project:' + user.id + ':' + parsed.projectId, async () => (await client.query("SELECT id,project_type,to_jsonb(j)->'reporting_professions' AS reporting_professions FROM public.projects j WHERE id=$1", [parsed.projectId])).rows[0]);
+  const project = await cached(cache, 'project:' + user.id + ':' + parsed.projectId, async () => (await client.query("SELECT id,project_type,baseline_plan_enabled,to_jsonb(j)->'reporting_professions' AS reporting_professions FROM public.projects j WHERE id=$1", [parsed.projectId])).rows[0]);
   if (!project) forbidden();
   const member = await cached(cache, 'member:' + user.id + ':' + ownerId + ':' + parsed.projectId, async () => (await client.query('SELECT user_id FROM public.project_members WHERE project_id=$1 AND user_id=$2', [parsed.projectId, ownerId])).rows.length > 0);
   if (!member) forbidden();
@@ -172,6 +177,7 @@ export function reportCoordinationSourceItem(report, group, itemId) {
 async function resolveBaseSource(client, user, sourceKey, { forOwnerId, cache } = {}) {
   const parsed = parseSourceKey(sourceKey);
   const { caller, owner, project } = await resolveOwner(client, user, parsed, forOwnerId, cache);
+  if(project.baseline_plan_enabled===false && (parsed.kind==='milestone' || parsed.kind==='plan' && parsed.group==='nodes'))missing();
   const cacheKey = 'source:' + user.id + ':' + parsed.kind + ':' + parsed.projectId + ':' + parsed.id;
   async function ownsLine(line) {
     if (project.reporting_professions?.includes(line)) {

@@ -286,10 +286,10 @@
     }
     var hasSummaries=model.monthlySummaryError || summaryRows.length;
     var body=(baselineProjects.length && (nodes.length || hongfang || selection.section!=='all')?section('nodes','一、项目全景计划滚动节点计划',(nodes.length || !hongfang?table(['实际项目／专业','节点','原计划完成日','预计完成日'],nodes):'')+hongfang,selection):'')
-      +(plans.length || selection.section!=='all'?section('plans','二、当月计划',plans.join('') || '<p class="meeting-empty">所选范围暂无记录。</p>',selection):'')
+      +(plans.length || selection.section!=='all'?section('plans',(baselineProjects.length?'二':'一')+'、当月计划',plans.join('') || '<p class="meeting-empty">所选范围暂无记录。</p>',selection):'')
       +(hasSummaries || selection.section==='summaries'?section('summaries','本月计划完成情况（月度汇总）',summaryContent,selection):'')
-      +(coords.length || selection.section!=='all'?section('coord','三、需要协调',table(['来源','协调对象','事项','最晚时间'],coords),selection):'')
-      +(followups.length || legacy.length || selection.section!=='all'?section('followups','四、待处理事项清单',followupTable+legacy.join(''),selection):'')
+      +(coords.length || selection.section!=='all'?section('coord',(baselineProjects.length?'三':'二')+'、需要协调',table(['来源','协调对象','事项','最晚时间'],coords),selection):'')
+      +(followups.length || legacy.length || selection.section!=='all'?section('followups',(baselineProjects.length?'四':'三')+'、待处理事项清单',followupTable+legacy.join(''),selection):'')
       +(media || selection.section!=='all'?section('media','项目总图与附件',media || '<p class="meeting-empty">所选范围暂无总图或报告附件。</p>',selection):'');
     return head+(issues.length?'<p class="meeting-data-issue" role="alert">'+esc(issues[0])+'</p>':'')+(body || '<p class="meeting-empty">所选范围暂无可展示内容。</p>');
   }

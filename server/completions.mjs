@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getProfile, withIdentity } from './database.mjs';
 import { HttpError } from './errors.mjs';
-import { resolveCompletionSource, preloadCompletionDeadlines } from './completion-sources.mjs';
+import { resolveCompletionSource, preloadCompletionDeadlines, visibleCompletionPlanSql } from './completion-sources.mjs';
 import { validateRichText } from './rich-text.mjs';
 
 const statuses = ['pending', 'approved', 'rejected', 'withdrawn', 'reopened'];
@@ -120,7 +120,7 @@ export async function listCompletions(pool, user, request = {}) {
     const profile = await actor(client, user, ['pm', 'ops', 'president', 'pzo']);
     if (request.review_scope === 'initiated' && profile.role !== 'pm') fail(403, '仅发起人可读取本人协调审核栏', 'completion_forbidden');
     if (pid && !(await client.query('SELECT id FROM public.projects WHERE id=$1', [pid])).rows.length) fail(403, '无权查看此项目', 'completion_forbidden');
-    const values = [], filters = [];
+    const values = [], filters = [visibleCompletionPlanSql];
     const add = (sql, value) => { values.push(value); filters.push(sql.replace('?', '$' + values.length)); };
     if (request.review_scope === 'initiated') filters.push('app_private.is_initiator_coordination(kind,source_key,project_id,report_id) AND app_private.can_review_completion(kind,source_key,project_id,report_id)');
     else if (profile.role === 'pm' && recordId === undefined) add('owner_id=?', user.id);
@@ -206,10 +206,10 @@ export async function requestCompletion(pool, user, request) {
   });
 }
 
-async function ensureMilestonePlanOpen(client, row) {
-  if (row.kind !== 'milestone') return;
+async function ensurePlanNodeVisible(client, row) {
+  if (row.kind !== 'milestone' && !(row.kind==='plan' && row.source_key.startsWith('plan:') && row.source_key.split(':')[3]==='nodes')) return;
   const { enabled } = (await client.query('SELECT app_private.baseline_plan_enabled($1) AS enabled',[row.project_id])).rows[0];
-  if (!enabled) fail(409, '该项目的全景计划已暂停，原申请已保留', 'baseline_plan_paused');
+  if (!enabled) fail(404, '事项不存在或无权查看', 'completion_source_missing');
 }
 
 export async function reviewCompletion(pool, user, request) {
@@ -229,7 +229,7 @@ export async function reviewCompletion(pool, user, request) {
     const row = (await client.query('SELECT * FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
     if (!row) fail(403, '申报不存在或当前审核权限已变更', 'completion_forbidden');
     if (row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
-    await ensureMilestonePlanOpen(client, row);
+    await ensurePlanNodeVisible(client, row);
     if (!(await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', [row.kind, row.source_key, row.project_id, row.report_id])).rows[0].allowed) fail(403, '此协调事项由发起人确认，其他事项由运营审核', 'completion_forbidden');
     if (row.request_type === 'extension' && decision === 'reopen') fail(409, '已批准延期保留为历史，如需延后请另行申请', 'invalid_transition');
     if ((decision === 'reopen' && row.status !== 'approved') || (decision !== 'reopen' && row.status !== 'pending')) fail(409, '当前申报状态不支持此审核操作', 'invalid_transition');
@@ -269,7 +269,7 @@ export async function withdrawCompletion(pool, user, request) {
     await lockSource(client, keyRow.source_key);
     const row = (await client.query('SELECT * FROM public.completion_requests WHERE id=$1 AND owner_id=$2 FOR UPDATE', [recordId, user.id])).rows[0];
     if (!row || row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
-    await ensureMilestonePlanOpen(client, row);
+    await ensurePlanNodeVisible(client, row);
     if (row.status !== 'pending') fail(409, '只有待审核申报可以撤回', 'invalid_transition');
     const saved = (await client.query("UPDATE public.completion_requests SET status='withdrawn' WHERE id=$1 RETURNING " + fields, [row.id])).rows[0];
     if (!saved) fail(403, '申报不存在或已失去访问权限', 'completion_forbidden');

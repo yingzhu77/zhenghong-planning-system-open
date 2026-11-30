@@ -165,6 +165,8 @@ test('弘坊节点反馈按报告周、模块、账号留存并共享既有审�
 
   await t.test('暂停只影响全景计划，既有弘坊节点、填报和反馈仍可在恢复后使用', async () => {
     const stored=await list(owner);
+    const priorNodeRequests=await call('ops','completions/list',{project_id:'hf',status:'all'});
+    assert.ok(priorNodeRequests.some(row=>row.kind==='milestone'));
     await admin.query("UPDATE public.projects SET baseline_plan_enabled=false WHERE id='hf'");
     for (const id of [owner,'ops','pzo']) {
       const milestones=await call(id,'db',{table:'milestones',filters:[{column:'project_id',value:'hf'}]});
@@ -174,12 +176,19 @@ test('弘坊节点反馈按报告周、模块、账号留存并共享既有审�
     const dbRead=(table,project)=>call('ops','db',{table,filters:[{column:'project_id',value:project}]});
     assert.equal((await dbRead('milestones','outside')).length,1);
     assert.ok((await dbRead('reports','hf')).length>0);
+    const savedRequest=priorNodeRequests.find(row=>row.kind==='milestone');
+    assert.deepEqual(await call('ops','completions/list',{id:savedRequest.id}),[]);
+    assert.ok(!(await call('ops','completions/list',{project_id:'hf',status:'all'})).some(row=>row.kind==='milestone'));
+    assert.ok(!(await call('viewer','management-read',{view:'completions',project_id:'hf'})).rows.some(row=>row.kind==='milestone'));
+    assert.ok(!(await call('ops','completions/statistics',{project_id:'hf'})).filters.kinds.some(kind=>kind.id==='milestone'));
+    await call(owner,'completions/preview',{source_key:'milestone:hf:'+nodes.tracked},404);
     await save(owner,{revision:2,progress:'旧页面不能继续写入'},403);
     await call('ops','db',{table:'projects',operation:'update',filters:[{column:'id',value:'hf'}],values:{baseline_plan_enabled:true}},403);
     const httpProjection=await call('ops','project-plan-statistics',{});
     assert.ok(httpProjection.options.projects.every(project=>project.id!=='hf'));
     await admin.query("UPDATE public.projects SET baseline_plan_enabled=true WHERE id='hf'");
     assert.deepEqual((await list(owner)).rows,stored.rows);
+    assert.equal((await call('ops','completions/list',{id:savedRequest.id}))[0].id,savedRequest.id);
     assert.equal((await dbRead('milestones','hf')).length,4);
   });
 });

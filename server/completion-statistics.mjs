@@ -2,7 +2,7 @@ import { getProfile, withIdentity } from './database.mjs';
 import { HttpError } from './errors.mjs';
 import { recognizeProgress, shanghaiDate } from './progress-status.mjs';
 import { uniqueReportProgressEntries } from './reported-completions.mjs';
-import { preloadCompletionDeadlines, preloadOperatorCompletionSources, resolveCompletionSource } from './completion-sources.mjs';
+import { preloadCompletionDeadlines, preloadOperatorCompletionSources, resolveCompletionSource, visibleCompletionPlanSql } from './completion-sources.mjs';
 
 const kinds = [
   { id: 'milestone', name: '计划节点' }, { id: 'plan', name: '填报计划' },
@@ -79,8 +79,10 @@ export async function completionStatistics(pool, user, request = {}) {
   return withIdentity(pool, user.id, async client => {
     const actor = await getProfile(client, user.id);
     if (actor?.status !== 'approved' || actor.role !== 'ops') throw new HttpError(403, '仅运营可查看员工完成统计', 'statistics_forbidden');
-    const projects = (await client.query('SELECT id,name FROM public.projects ORDER BY sort_order,id')).rows;
+    const projects = (await client.query('SELECT id,name,baseline_plan_enabled FROM public.projects ORDER BY sort_order,id')).rows;
     if (filters.project_id && !projects.some(project => project.id === filters.project_id)) throw new HttpError(403, '无权查看此项目', 'statistics_forbidden');
+    const categories = projects.some(project => (!filters.project_id || filters.project_id===project.id) && project.baseline_plan_enabled)
+      ? kinds : kinds.filter(kind => kind.id!=='milestone');
     const employees = (await client.query(`SELECT p.user_id,p.name,p.role,p.discipline,p.biz_line,d.division,d.team,d.title,d.sort_order
       FROM public.profiles p JOIN app_private.auth_users a ON a.user_id=p.user_id
       LEFT JOIN app_private.personnel_directory d ON d.user_id=p.user_id
@@ -92,7 +94,10 @@ export async function completionStatistics(pool, user, request = {}) {
       && (!filters.discipline || row.discipline === filters.discipline || row.biz_line === filters.discipline));
     const ownerIds = selected.map(row => row.user_id);
     const rows = ownerIds.length ? (await client.query(
-      "SELECT id,source_key,source_version,project_id,kind,owner_id,title,what,due,effective_due,source_snapshot,request_type,status,completion_date::text AS completion_date,created_at::text AS created_at FROM public.completion_requests WHERE owner_id=ANY($1::text[]) AND ($2::text='' OR project_id=$2) AND ($3::text='' OR kind=$3) AND ((request_type='completion' AND completion_date BETWEEN $4::date AND $5::date) OR (request_type='extension' AND (created_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN $4::date AND $5::date)) ORDER BY created_at DESC,id DESC",
+      `SELECT id,source_key,source_version,project_id,kind,owner_id,title,what,due,effective_due,source_snapshot,request_type,status,completion_date::text AS completion_date,created_at::text AS created_at
+        FROM public.completion_requests WHERE ${visibleCompletionPlanSql} AND owner_id=ANY($1::text[]) AND ($2::text='' OR project_id=$2)
+        AND ($3::text='' OR kind=$3) AND ((request_type='completion' AND completion_date BETWEEN $4::date AND $5::date)
+        OR (request_type='extension' AND (created_at AT TIME ZONE 'Asia/Shanghai')::date BETWEEN $4::date AND $5::date)) ORDER BY created_at DESC,id DESC`,
       [ownerIds, filters.project_id || '', filters.kind || '', filters.start, filters.end])).rows : [];
     const incomplete = await incompletePlanFeedback(client, filters, ownerIds);
     const openCandidates = new Set(incomplete.map(entry => workKey(entry.key,entry.ownerId)));
@@ -108,7 +113,7 @@ export async function completionStatistics(pool, user, request = {}) {
       if (openCandidates.has(key) && await validSource(client,user,row,cache)) openCandidates.delete(key);
     }
     const totals = accumulator(), people = new Map(selected.map(employee => [employee.user_id, {
-      ...employee, acc: accumulator(), categories: new Map(kinds.map(kind => [kind.id, { kind: kind.id, label: kind.name, acc: accumulator() }]))
+      ...employee, acc: accumulator(), categories: new Map(categories.map(kind => [kind.id, { kind: kind.id, label: kind.name, acc: accumulator() }]))
     }]));
     for (const entry of incomplete) {
       const key = workKey(entry.key,entry.ownerId);
@@ -147,7 +152,7 @@ export async function completionStatistics(pool, user, request = {}) {
     }
     return {
       range: { start: filters.start, end: filters.end },
-      filters: { projects, employees, disciplines: [...new Set(employees.flatMap(row => [row.discipline, row.biz_line]).filter(Boolean))].sort(), kinds },
+      filters: { projects, employees, disciplines: [...new Set(employees.flatMap(row => [row.discipline, row.biz_line]).filter(Boolean))].sort(), kinds: categories },
       totals: counts(totals),
       employees: [...people.values()].map(({ acc, categories, ...employee }) => ({ ...employee, counts: counts(acc),
         categories: [...categories.values()].filter(category => !filters.kind || category.kind === filters.kind).map(({ acc: categoryAcc, ...category }) => ({ ...category, counts: counts(categoryAcc) })) })),

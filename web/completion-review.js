@@ -493,6 +493,10 @@
     });
     var query = pendingQuery || currentQuery(), filters = Object.assign({}, queueFilters, query, opts.filters || {});
     if (opts.project_id) filters.project_id = opts.project_id;
+    var categories=Object.keys(KIND).filter(function(kind){
+      return kind!=='milestone' || !filters.project_id || cfg.baselineEnabled?.(filters.project_id)!==false;
+    });
+    if(filters.kind && !categories.includes(filters.kind))filters.kind='';
     var ids = Array.isArray(S.completionQueueIds) ? new Set(S.completionQueueIds.map(String)) : null;
     var allowed = Array.from(unique.values()).filter(function (row) { return (all || row.owner_id === S.uid) && (!ids || ids.has(String(row.id)))
       && (!filters.project_id || row.project_id === filters.project_id) && (!filters.status || row.status === filters.status); });
@@ -501,7 +505,7 @@
     return '<section class="card completion-queue"><div class="cardhd"><h3>' + (all ? '事项完成与延期审核' : '我的事项申请') + '<span class="chip">已加载匹配 ' + selected.length + ' 项</span></h3></div>'
       + '<p class="muted">按事项与承办人逐条审核。完成申请通过才销项；延期批准仅更新执行截止时间，事项继续办理。</p><div class="completion-filters">'
       + '<label>项目<select onchange="CompletionReview.filter(\'project_id\',this.value)"' + disabled + '>' + filterOptions(projects.map(function (p) { return [p.id, p.name || p.id]; }), filters.project_id, '全部项目') + '</select></label>'
-      + '<label>事项类型（已加载范围）<select onchange="CompletionReview.filter(\'kind\',this.value)"' + disabled + '>' + filterOptions(Object.keys(KIND).map(function (k) { return [k, KIND[k]]; }), filters.kind, '全部类型') + '</select></label>'
+      + '<label>事项类型（已加载范围）<select onchange="CompletionReview.filter(\'kind\',this.value)"' + disabled + '>' + filterOptions(categories.map(function (k) { return [k, KIND[k]]; }), filters.kind, '全部类型') + '</select></label>'
       + '<label>审核状态<select onchange="CompletionReview.filter(\'status\',this.value)"' + disabled + '>' + filterOptions(['pending', 'approved', 'rejected', 'withdrawn', 'reopened'].map(function (k) { return [k, LABEL[k]]; }), filters.status, '全部状态') + '</select></label></div>'
       + (queueError ? '<p class="completion-error" role="alert">' + esc(queueError) + '；已加载记录保留。</p>' : '')
       + (queryBusy ? '<p role="status">正在按筛选条件读取审核记录…</p>' : selected.length ? '<div class="tablewrap"><table><thead><tr><th>事项与来源</th><th>承办人</th><th>申报类别／日期</th><th>审核状态</th><th>操作</th></tr></thead><tbody>' + selected.map(function (row) {

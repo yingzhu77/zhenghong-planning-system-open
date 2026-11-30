@@ -386,7 +386,7 @@
   function feedbackLink(key) {
     return '<button type="button" class="btn ghost sm reporter-feedback-link" onclick="' + esc('ReporterTasks.openFeedback('+JSON.stringify(key)+')') + '">填写本期反馈</button>';
   }
-  function formHtml(collaboration) {
+  function formHtml(collaboration, sectionNumber) {
     var published=collaboration?.report, editable=!collaboration || collaboration.status==='ready';
     var items;
     if(collaboration){
@@ -397,7 +397,7 @@
     }
     var visible=items.map(function(row,index){return {row:row,index:index};}).filter(function(entry){return pendingRow(entry.row);});
     return '<section class="card reporter-followups'+(collaboration?' plan-form-section" data-personal-rich-editor':'"')+'><div class="cardhd'
-      +(collaboration?' plan-section-head':'')+'"><h3>四、待处理事项清单</h3>'
+      +(collaboration?' plan-section-head':'')+'"><h3>'+esc(sectionNumber || '四')+'、待处理事项清单</h3>'
       + (editable || published?'<div class="reporter-row-actions"><button type="button" class="btn" onclick="ReporterTasks.'+(collaboration?'refreshCollaborationFeedback':'refreshSources')+'()"'
         + (refreshing || collaboration?.saving || collaboration?.loading ? ' disabled' : '') + '>' + (refreshing || collaboration?.loading ? '更新中…' : '更新待办事项') + '</button></div>':'')+'</div>'
       + (collaboration?'<p class="muted" role="status">'+esc(published?(collaboration.canWithdraw?'未纳入周报的待办，可在撤回后补填。':'已提交的反馈和仍待补填的事项。需补填时请联系本周负责人。')

@@ -155,13 +155,39 @@ test('弘坊基准节点分期展示、保存回读并沿原完成与延期权�
   assert.ok(await lead.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
   const artifacts='.local/weekly-collaboration-browser';await mkdir(artifacts,{recursive:true});
   await weekly.screenshot({path:artifacts+'/hongfang-baseline-mobile.png'});
+  const savedReport=(await fixture.admin.query(`INSERT INTO public.reports(project_id,period,author_id,author_name,line,submitted_at,biz)
+    VALUES('hf',$1::text,'design-pilot-lead','匿名设计提报人','设计部',$1::text::date,
+      '{"form_version":2,"nodes":[{"name":"仅供后台评估的原节点"}],"items":[{"name":"历史月计划事项","due":"2026-11-30"}]}'::jsonb) RETURNING id`,[day(-7)])).rows[0];
   await fixture.admin.query("UPDATE public.projects SET baseline_plan_enabled=false WHERE id='hf'");
   await Promise.all([lead.reload(),editor.reload()]);
   for(const page of [lead,editor]){
-    await expect(page.getByRole('heading',{name:'二、当月计划填报'})).toBeVisible();
-    await expect(page.locator('#baseline-core-summary')).toHaveCount(0);
-    await expect(page.getByRole('heading',{name:/项目全景计划滚动节点计划/})).toHaveCount(0);
+    await expect(page.locator('.plan-section-head h3, .reporter-followups h3')).toHaveText([
+      '一、当月计划填报','二、需要协调事项','三、待处理事项清单','四、附件资料'
+    ]);
+    await expect(page.locator('main')).not.toContainText(/全景计划|周报节点|自主节点计划|仅供后台评估的原节点/);
   }
+  await lead.locator('.planning-primary-trigger').filter({hasText:'项目资料'}).click();
+  await expect(lead.locator('.planning-dropdown').getByRole('button',{name:'项目计划',exact:true})).toHaveCount(0);
+  await lead.evaluate(()=>App.view('mline',null,'hf'));
+  await expect(lead.locator('#project-materials-overview')).toBeVisible();
+  await expect(lead.locator('main')).not.toContainText(/项目全景计划|没有可查看的项目计划/);
+  await lead.evaluate(()=>App.view('history'));
+  await expect(lead.getByRole('heading',{name:/历史直报/})).toBeVisible();
+  await expect(lead.locator('main')).not.toContainText(/本月核心节点|仅供后台评估的原节点|弘坊往期有效延期事项/);
+  await lead.getByRole('button',{name:/查看内容与版本/}).first().click();
+  await expect(lead.locator('.modalbox')).toContainText('历史月计划事项');
+  await expect(lead.locator('.modalbox')).not.toContainText(/核心节点|仅供后台评估的原节点/);
+  await lead.keyboard.press('Escape');
+  await lead.evaluate(id=>App.openProfessionalOverview(id),String(savedReport.id));
+  await expect(lead.locator('.professional-overview')).toContainText('历史月计划事项');
+  await expect(lead.locator('.professional-overview')).not.toContainText(/核心节点|仅供后台评估的原节点/);
+  await lead.emulateMedia({media:'print'});
+  await expect(lead.locator('.professional-overview')).toContainText('一、当月计划填报');
+  await expect(lead.locator('.professional-overview')).not.toContainText('仅供后台评估的原节点');
+  await ops.reload();
+  await ops.evaluate(()=>App.view('lineAdm'));
+  await expect(ops.getByRole('heading',{name:'节点归属维护'})).toBeVisible();
+  await expect(ops.locator('main select option[value="hf"]')).toHaveCount(0);
   assert.deepEqual(errors,[]);
 });
 

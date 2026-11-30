@@ -138,7 +138,7 @@
       body = card('基本资料', fieldTable([['city', '所在城市'], ['owner_company', '开发主体'], ['open_date', '预计首次开盘'],
         ['handover_date', '预计首批交付'], ['land_cost', '土地款（万元）'], ['target_cost', '目标总成本（万元）'], ['target_price', '整盘均价（元/㎡）']]));
       body += details('原有分期与销售资料', phaseTable());
-      if(!context.embedded)body += details('节点计划（' + milestones.length + '）', milestoneTable());
+      if(!context.embedded && context.baselineEnabled!==false)body += details('节点计划（' + milestones.length + '）', milestoneTable());
     } else if (active === 'planning') {
       body = card('规划指标', fieldTable([['area', '用地面积（㎡）'], ['gfa', '总建筑面积（㎡）'], ['plot_gfa', '计容建筑面积（㎡）'],
         ['far', '容积率'], ['floors', '楼栋 / 层数'], ['parking', '车位（个）']]));
