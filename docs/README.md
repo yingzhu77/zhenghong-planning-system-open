@@ -22,4 +22,4 @@
 | 性能改动、资源传输与验证口径 | [性能审查](PERFORMANCE.md) |
 | Git白名单、私有材料及换机协作 | [源码管理](SOURCE_MANAGEMENT.md) |
 
-早期验证和旧页面口径见[历史归档](archive/README.md)。归档中的状态、界面和测试结果只适用于对应批次。良安田待分配与上传大小限制见[管理员月计划](ADMIN_MONTHLY_PLANS.md)。
+早期批次见[历史验证](archive/README.md)。旧版操作指南已从文档目录移除，当前使用口径见上表。良安田待分配与上传大小限制见[管理员月计划](ADMIN_MONTHLY_PLANS.md)。

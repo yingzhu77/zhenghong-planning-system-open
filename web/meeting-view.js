@@ -343,7 +343,7 @@
     var plans=[],coords=[],followups=[],legacy=[],issues=[];
     var monthDetails=new Map();
     if(monthly)[selectedMonths.summary,selectedMonths.plan].forEach(function(month){
-      monthDetails.set(month,{coords:[],followups:[],handover:[],legacy:[]});
+      monthDetails.set(month,{followups:[],handover:[],legacy:[]});
     });
     var seenFollowups=new Set(),detailReports=monthly
       ?reportsInMonth(model,selectedMonths.plan).concat(reportsInMonth(model,selectedMonths.summary))
@@ -399,12 +399,14 @@
       });
       var sourceDetail=monthDetails.get(sourceMonth);
       if(monthly && !sourceDetail)return;
-      (Array.isArray(report.coord_items)?report.coord_items:[]).filter(allowedRow).forEach(function(row){
-        var rows=monthly?monthDetails.get(detailMonth(row.by))?.coords:coords;
-        rows?.push([sourceFor(row),esc(row.who || '未指定'),rich(row,'what'),esc(row.by || '未设置')]);
-      });
-      if((!Array.isArray(report.coord_items) || !report.coord_items.length) && report.coord && report.coord!=='无'){
-        (monthly?sourceDetail.coords:coords).push([source,'未指定',rich(report,'coord'),'未设置']);
+      if(!monthly){
+        var coordination=Array.isArray(report.coord_items)?report.coord_items:[];
+        coordination.filter(allowedRow).forEach(function(row){
+          coords.push([sourceFor(row),esc(row.who || '未指定'),rich(row,'what'),esc(row.by || '未设置')]);
+        });
+        if(!coordination.length && report.coord && report.coord!=='无'){
+          coords.push([source,'未指定',rich(report,'coord'),'未设置']);
+        }
       }
       (Array.isArray(biz.handover)?biz.handover:[]).filter(allowedRow).forEach(function(row){
         var rows=monthly?monthDetails.get(detailMonth(row.due))?.handover:coords;
@@ -455,7 +457,6 @@
           var other=(detail.handover.length?'<h3>工作面移交</h3>'+table(['来源','接收人','移交内容','完成时间'],detail.handover,null,null,'meeting-coordinate-table'):'')+detail.legacy.join('');
           return '<div class="meeting-month-group" data-meeting-month="'+month+'">'
             +section(key,label+title,content)
-            +(detail.coords.length?section('coord',label+'需要协调事项',table(['来源','协调对象','事项','最晚时间'],detail.coords,null,null,'meeting-coordinate-table')):'')
             +(detail.followups.length?section('followups',label+'待处理事项清单',followupTable(detail.followups)):'')
             +(other?section('other',label+'其他事项',other):'')+'</div>';
         }).join('')+(mediaContent?section('media','项目总图与附件',mediaContent):'')+'</div>';
