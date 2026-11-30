@@ -118,7 +118,8 @@ function styledCell(cell, shared, styles, limits, accounting, dateStyles) {
   else ops = [{ insert: leaf(value), ...(Object.keys(fallback).length ? { attributes: fallback } : {}) }];
   const text = ops.map(op => op.insert).join('');
   if (text.length > limits.cellChars || (accounting.chars += text.length) > limits.textChars) fail('Excel文字内容过长，请拆分后上传', 'admin_plan_import_limit');
-  return { text, ops, type, formula, dateFormatted: dateStyles.has(style), missingFormulaResult: formula && value === undefined };
+  const inlineImage = formula && /^(?:_xlfn\.)?DISPIMG\(/i.test(leaf(child(cell, 'f')).trim());
+  return { text, ops, type, formula, inlineImage, dateFormatted: dateStyles.has(style), missingFormulaResult: formula && value === undefined };
 }
 function worksheet(bytes, shared, styles, limits, accounting, dateStyles) {
   const sheet = root(readXml(bytes), 'worksheet'), rows = new Map(), cells = new Map(), rowHidden = new Set(), merges = [];
@@ -160,20 +161,10 @@ function worksheet(bytes, shared, styles, limits, accounting, dateStyles) {
   return { rows, rowHidden, merges, at };
 }
 function monthAnchor(text, target) {
-  const match = /^\s*(?:(\d{4}|\d{2})\s*年\s*)?(1[0-2]|0?[1-9])\s*月(?:份)?\s*(?:月度)?(?:工作)?计划/.exec(text);
+  const match = /^\s*(?:(\d{4}|\d{2})\s*年\s*)?(1[0-2]|0?[1-9])\s*月(?:份)?\s*(?:(?:(第[一二三四五1-5]周)\s*)?(?:月度)?(?:工作)?计划|$)/.exec(text);
   if (!match) return null;
   const year = match[1] ? Number(match[1]) + (match[1].length === 2 ? 2000 : 0) : Number(target.slice(0, 4));
-  return { month: year + '-' + match[2].padStart(2, '0'), explicitYear: Boolean(match[1]) };
-}
-function evidenceMonthAnchor(text, target) {
-  const plan = monthAnchor(text, target);
-  if (plan) return plan;
-  // Bare month headings still bound the source: an October-only sheet must
-  // never become unverified November content simply because it lacks “计划”.
-  const match = /^\s*(?:(\d{4}|\d{2})\s*年\s*)?(1[0-2]|0?[1-9])\s*月(?:份)?\s*$/.exec(text);
-  if (!match) return null;
-  const year = match[1] ? Number(match[1]) + (match[1].length === 2 ? 2000 : 0) : Number(target.slice(0, 4));
-  return { month: year + '-' + match[2].padStart(2, '0'), explicitYear: Boolean(match[1]) };
+  return { month: year + '-' + match[2].padStart(2, '0'), explicitYear: Boolean(match[1]), week: match[3] };
 }
 function headerFields(grid, row) {
     const found = { row, nameCols: [] };
@@ -221,10 +212,11 @@ function findHeaders(grid, start, end) {
       // Some monthly templates leave the repeated detail-column captions blank.
       // Reuse only the latest explicit layout on this sheet, and only when the
       // remaining captions agree at the same coordinates. No prior data flows.
-      const priorRows = [...grid.rows.keys()].filter(r => r < start && !grid.rowHidden.has(r)).sort((a, b) => b - a);
+      const priorRows = [...grid.rows.keys()].filter(r => r < start).sort((a, b) => b - a);
       const previous = priorRows.map(r => headerFields(grid, r)).find(v => completeHeaders(v));
       const keys = ['mod', 'part', 'due', 'reporter', 'standard', 'sequence', 'progress', 'actualDue'];
       if (previous && fields.nameCols.every(col => previous.nameCols.includes(col))
+          && (!grid.rowHidden.has(previous.row) || fields.sequence === previous.sequence && fields.progress && fields.progress === previous.progress)
           && keys.every(key => !fields[key] || fields[key] === previous[key])) {
         const inherited = completeHeaders({ ...previous, ...fields, row, nameCols: previous.nameCols, inherited_from: previous.row });
         if(inherited && previous.actualDue && !fields.actualDue && normalized(grid.at(row,previous.actualDue)?.text))delete inherited.actualDue;
@@ -234,6 +226,17 @@ function findHeaders(grid, start, end) {
     if (found && (!best || found.score >= best.score)) best = found;
   }
   return best;
+}
+function hasOnlyInlineImages(grid) {
+  let hasImage = false;
+  for (const [row, cells] of grid.rows) {
+    if (grid.rowHidden.has(row)) continue;
+    for (const cell of cells.values()) {
+      if (cell.inlineImage) hasImage = true;
+      else if (cell.text.trim() || cell.formula) return false;
+    }
+  }
+  return hasImage;
 }
 function validDate(year, month, day) {
   const value = String(year).padStart(4, '0') + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
@@ -347,11 +350,17 @@ export function readAdminPlanWorkbook(buffer, options, limits = ADMIN_PLAN_IMPOR
       // A task mentioning another month's work plan must not split the block.
       if (nonempty.length > 3 || nonempty.some(([, cell]) => /^\d+(?:\.\d+)?$/.test(cell.text.trim()))) continue;
       const candidate = nonempty.filter(([col]) => col === 1 || col <= 3 && grid.merges.some(merge => merge.first.row === row && merge.first.col === col && merge.last.col - col >= 2))
-        .map(([col, cell]) => { const found = (includeEvidence ? evidenceMonthAnchor : monthAnchor)(cell.text, request.month); return found ? { ...found, cell: columnName(col) + row } : null; }).find(Boolean);
+        .map(([col, cell]) => { const found = monthAnchor(cell.text, request.month); return found ? { ...found, cell: columnName(col) + row } : null; }).find(Boolean);
       if (candidate) anchors.push({ ...candidate, row });
     }
-    const matches = anchors.filter(anchor => anchor.month === request.month);
+    if (!anchors.length && hasOnlyInlineImages(grid)) { info.reason = 'image_only'; continue; }
+    const matchingMonth = anchors.filter(anchor => anchor.month === request.month);
+    const monthly = matchingMonth.filter(anchor => !anchor.week);
+    const matches = monthly.length ? monthly : matchingMonth.length === 1 ? matchingMonth : [];
     info.month_blocks = anchors.map(anchor => ({ month: anchor.month, row: anchor.row, explicit_year: anchor.explicitYear }));
+    if (matches.length < matchingMonth.length) result.warnings.push({ code: 'weekly_sections_skipped',
+      message: monthly.length ? '同月已有月度区块，单独列出的周计划已跳过' : '所选月份有多个周计划区块，请核对后选择月度来源',
+      source: { sheet: sheetName, row: matchingMonth[0].row, cell: matchingMonth[0].cell } });
     if (evidence) {
       evidence.sheets.push({ id: sheetId, name: sheetName, state });
       // A known historical month is never offered as an unverified fallback.
@@ -359,11 +368,12 @@ export function readAdminPlanWorkbook(buffer, options, limits = ADMIN_PLAN_IMPOR
         : [evidenceRegion(grid, sheetId, sheetName, null, Infinity, request.month, date1904, evidenceBudget)];
       evidence.regions.push(...regions.filter(Boolean));
     }
-    if (!matches.length) { info.reason = 'month_not_found'; continue; }
+    if (!matches.length) { info.reason = matchingMonth.length ? 'weekly_sections_skipped' : 'month_not_found'; continue; }
     info.status = 'parsed';
     for (const anchor of matches) {
       const end = anchors.find(next => next.row > anchor.row)?.row ?? Infinity, headers = findHeaders(grid, anchor.row, end);
-      if (!headers) { result.warnings.push({ code: 'headers_not_found', message: '月份区块未识别到事项及计划列，已跳过', source: { sheet: sheetName, row: anchor.row, cell: 'A' + anchor.row } }); continue; }
+      if (!headers) { result.warnings.push({ code: 'headers_not_found', message: '月份区块未识别到事项及计划列，已跳过', source: { sheet: sheetName, row: anchor.row, cell: anchor.cell } }); continue; }
+      if (anchor.week) result.warnings.push({ code: 'weekly_section_used', message: '所选月份在本表仅有'+anchor.week+'计划，以下事项按该区块原文读取，请核对', source: { sheet: sheetName, row: anchor.row, cell: anchor.cell } });
       if (headers.inherited_from) result.warnings.push({ code: 'headers_inherited', message: '重复表头部分为空，按同表前一组一致列位置识别，请核对事项与日期', source: { sheet: sheetName, row: headers.row, cell: columnName(headers.name) + headers.row } });
       if (!anchor.explicitYear) result.warnings.push({ code: 'year_from_selection', message: '月份标题未注明年份，按所选年份解析，请核对', source: { sheet: sheetName, row: anchor.row, cell: 'A' + anchor.row } });
       for (const row of [...grid.rows.keys()].filter(row => row > headers.row && row < end).sort((a, b) => a - b)) {

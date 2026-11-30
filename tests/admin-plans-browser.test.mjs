@@ -418,11 +418,26 @@ test('实际HTTP与Edge：未选项目可打开文件选择器，导入后直接
   await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'住宅计划总览',exact:true}).click();await page.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();
   await page.locator('#admin-plan-month').fill(f.month);await page.locator('#admin-plan-project').selectOption('');await page.getByRole('radio',{name:'仅所选单月计划',exact:true}).check();
   await expect(page.locator('#admin-plan-file')).toBeEnabled();await expect(page.locator('#admin-plan-file-help')).toContainText('请先在上方选择项目');
-  const workbook=makeAdminPlanWorkbook([{name:'工程',xml:adminPlanSheet([adminPlanTitle(1,f.month.slice(0,4)+'年'+Number(f.month.slice(5))+'月份'),adminPlanHeaders(2),adminPlanRow(3,[adminPlanInline('A3','工程'),adminPlanInline('C3','可核对的原计划事项'),adminPlanInline('E3',f.month+'-28')])])}]);
+  const monthTitle = adminPlanRow(1, [adminPlanInline('A1', Number(f.month.slice(5))+'月')]);
+  const workbook=makeAdminPlanWorkbook([
+    {name:'工程',xml:adminPlanSheet([monthTitle,adminPlanHeaders(2),adminPlanRow(3,[adminPlanInline('A3','工程'),adminPlanInline('C3','可核对的原计划事项'),adminPlanInline('E3',f.month+'-28')])])},
+    {name:'设计',xml:adminPlanSheet([monthTitle,adminPlanRow(2,[adminPlanInline('C2','非标准表头')])])},
+    {name:'成本',xml:adminPlanSheet([adminPlanHeaders(1),adminPlanRow(2,[adminPlanInline('C2','未标月事项')])])}
+  ]);
   const chooserPromise=page.waitForEvent('filechooser');await page.locator('#admin-plan-file').click();const chooser=await chooserPromise;await chooser.setFiles({name:'anonymous-editable.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:workbook});
   await expect(page.locator('.admin-plan-selected-file')).toContainText('anonymous-editable.xlsx');assert.equal(imports.length,0);await page.screenshot({path:path.join(evidence,'file-before-project.png'),fullPage:true});
   await page.locator('#admin-plan-project').selectOption(JSON.stringify([f.project,'']));await expect(page.locator('.admin-plan-selected-file')).toContainText('anonymous-editable.xlsx');assert.equal(imports.length,0);
   const previewResponse=page.waitForResponse(response=>response.url().includes('/api/admin-plans/import?'));await page.getByRole('button',{name:'读取 Excel 预览',exact:true}).click();assert.equal((await previewResponse).status(),200);await expect(page.getByRole('button',{name:'确认保存所选计划',exact:true})).toBeEnabled();
+  const coverage = page.locator('details').filter({has:page.locator('summary', {hasText:'工作表识别结果'})});
+  await coverage.locator('summary').click();
+  await expect(coverage.getByText('工程 · 1 项')).toBeVisible();
+  await expect(coverage.getByText('设计 · 所选月份未识别到事项表头')).toBeVisible();
+  await expect(coverage.getByText('成本 · 正文未识别到月份标题')).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await coverage.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
+  await coverage.screenshot({path:path.join(evidence,'workbook-sheet-results-390.png')});
+  await page.setViewportSize({width:1440,height:1000});
+  await coverage.screenshot({path:path.join(evidence,'workbook-sheet-results-1440.png')});
   page.once('dialog',dialog=>dialog.accept());let receiptPromise=page.waitForResponse(response=>response.url().endsWith('/api/admin-plans/save'));await page.getByRole('button',{name:'确认保存所选计划',exact:true}).click();const initial=(await (await receiptPromise).json()).data.plans[0];
   const summary={project_id:f.project,line:'工程',owner_id:'demo-pm-res',month:f.month,expected_summary_id:null,items:[{source_id:'original-summary',mod:'现场',name:'独立月度事项',due:f.month+'-20',progress:'原月度完成情况'}]};
   const seed=await page.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),plans:[],summaries:[summary]}});assert.equal(seed.status(),200);const originalSummary=(await seed.json()).data.summaries[0];
@@ -454,6 +469,8 @@ test('实际HTTP与Edge：双月Excel一次保存本月独立完成汇总和下�
   const snapshot=async()=>(await f.admin.query("SELECT jsonb_build_object('reports',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.reports r),'completions',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM public.completion_requests c),'coordination',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM public.coordination_tasks c)) data")).rows[0].data;
   const before=await snapshot(),employee=await login(browser,f,'demo-pm-res',errors);await employee.evaluate(({project,week})=>App.fillProject(project,week),{project:f.project,week:f.week});
   await richEditor(employee,'co_what_0').fill('管理员导入不能覆盖的本人原协调草稿');await expect(employee.locator('#co_what_0')).toHaveValue('管理员导入不能覆盖的本人原协调草稿');await employee.getByRole('button',{name:'保存本机草稿',exact:true}).click();
+  await expect(employee.getByText(/^本周正文已同步/)).toBeVisible();
+  await employee.getByRole('button',{name:'保存本机草稿',exact:true}).click();
   const originalDraft=await employee.evaluate(project=>{const candidates=Object.keys(localStorage).filter(value=>value.startsWith('zh_draft_demo-pm-res_'+project+'_')).map(key=>({key,raw:localStorage.getItem(key)})).sort((a,b)=>JSON.parse(b.raw).ts-JSON.parse(a.raw).ts);if(!candidates.length)throw new Error('missing-anonymous-employee-draft');return candidates[0];},f.project);assert.equal(JSON.parse(originalDraft.raw).coordRows[0].what,'管理员导入不能覆盖的本人原协调草稿');
   const admin=await login(browser,f,'demo-ops',errors);admin.on('request',request=>{if(request.url().endsWith('/api/admin-plans/save'))saves.push(request.postDataJSON());if(request.url().includes('/api/admin-plans/ai/') || request.url().includes('/api/planning-ai/'))aiRequests.push(request.url());});
   await admin.getByRole('button',{name:'计划总览',exact:true}).click();await admin.getByRole('button',{name:'住宅计划总览',exact:true}).click();await admin.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();

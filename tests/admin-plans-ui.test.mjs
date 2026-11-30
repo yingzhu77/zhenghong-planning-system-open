@@ -88,11 +88,15 @@ test('已保存计划入口保留原source_id与富文本，编辑分页和切�
 
 test('已有引用或撤权后计划只读，独立汇总仍可修改，汇总只写summary并保留来源',async()=>{
   const f=fixture({plans:[plan({editable:false,lock_reason:'已有历史周报引用，不能修改'})]});
+  vm.runInNewContext(await readFile(new URL('rich-text.js',web),'utf8'),{window:f.window});
+  f.options.richCopy=f.window.ZHRichText.copy;
+  f.options.richCollect=row=>f.window.ZHRichText.collect(JSON.parse(JSON.stringify(row)));
+  f.ui.configure(f.options);
   f.catalog.summaries=[{...target(),id:'summary-old',month:'2026-11',items:[{source_id:'summary-original',mod:'主体',name:'原汇总事项',due:'2026-12-05',progress:'原完成情况'}]}];
   f.options.request=async(url,body)=>{f.calls.push({url,body:structuredClone(body)});f.catalog.summaries=body.summaries.map(row=>({...row,id:'summary-new'}));return {data:{plans:[],summaries:f.catalog.summaries}};};
   await f.ui.load({type:'res',month:'2026-11',mode:'saved'});await f.ui.select('project',JSON.stringify(['anonymous-project','']));
-  f.ui.openSaved('plan','existing-plan');assert.match(f.ui.pageHtml(),/已有历史周报引用/);f.ui.edit(0,'name','不应生效');assert.equal(await f.ui.save(),false);assert.equal(f.calls.some(call=>call.url.endsWith('/save')),false);
-  f.ui.openSaved('summary','summary-old');assert.match(f.ui.pageHtml(),/原完成情况/);assert.doesNotMatch(f.ui.pageHtml(),/<textarea data-rich id="admin_plan_name/);
+  f.ui.openSaved('plan','existing-plan');assert.match(f.ui.pageHtml(),/已有历史周报引用/);assert.match(f.ui.pageHtml(),/<textarea data-rich id="admin_plan_name_0"[^>]* disabled>/);f.ui.edit(0,'name','不应生效');assert.equal(await f.ui.save(),false);assert.equal(f.calls.some(call=>call.url.endsWith('/save')),false);
+  f.ui.openSaved('summary','summary-old');assert.match(f.ui.pageHtml(),/原完成情况/);
   f.ui.edit(0,'progress','核对后的月度完成情况');assert.equal(await f.ui.save(),true);const body=f.calls.find(call=>call.url.endsWith('/save')).body;
   assert.equal(body.plans.length,0);assert.equal(body.summaries[0].expected_summary_id,'summary-old');assert.equal(body.summaries[0].items[0].source_id,'summary-original');assert.equal(body.summaries[0].items[0].due,'2026-12-05');assert.equal(body.summaries[0].items[0].progress,'核对后的月度完成情况');
   f.catalog.targets=[];await f.ui.reload();assert.equal(await f.ui.save(),false);assert.equal(f.calls.filter(call=>call.url.endsWith('/save')).length,1);

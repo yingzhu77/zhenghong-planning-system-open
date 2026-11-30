@@ -731,6 +731,22 @@
     var entries=unassignedProfessions();if(!entries.length)return '';
     return '<section class="admin-plan-summary" aria-label="项目待分配专业"><h3>项目专业</h3><div class="admin-plan-summary-grid">'+entries.map(function(entry){return '<button type="button" class="admin-plan-summary-card has-pending" aria-pressed="'+(aiState().filterLine===entry.line)+'" onclick="AdminPlans.filterPreview(\'line\','+esc(JSON.stringify(entry.line))+')"><b>'+esc(professionLabel(entry.line))+'</b><span>0 项计划</span></button>';}).join('')+'</div><p class="muted">尚未分配系统提报人，目录选择仅用于查看，不改变已有计划或预览。</p></section>';
   }
+  function workbookSheetsHtml() {
+    var sheets=imported.sheets;
+    if(!sheets.length)return '';
+    var missingHeaders=new Set(imported.warnings.filter(function(warning){return warning.code==='headers_not_found' && warning.source;}).map(function(warning){return warning.source.sheet;}));
+    var skipped={hidden:'隐藏工作表，已跳过',auxiliary:'辅助工作表，已跳过',not_selected:'未选择此工作表',image_only:'仅含内嵌图片，请查阅原表'};
+    var withoutRows=sheets.filter(function(sheet){return !sheet.rows && sheet.state==='visible' && (!skipped[sheet.reason] || sheet.reason==='image_only');}).length;
+    var results=sheets.map(function(sheet){
+      var months=Array.from(new Set((sheet.month_blocks || []).map(function(block){return block.month;})));
+      var result=sheet.rows?sheet.rows+' 项':skipped[sheet.reason];
+      if(!result && sheet.reason==='month_not_found')result=months.length?'正文只识别到 '+months.join('、')+' 的月份标题':'正文未识别到月份标题';
+      if(!result && sheet.reason==='weekly_sections_skipped')result='有多个周计划区块，请核对月度来源';
+      if(!result)result=missingHeaders.has(sheet.name)?'所选月份未识别到事项表头':'所选月份未读到有效事项';
+      return '<li><b>'+esc(sheet.name)+'</b> · '+esc(result)+'</li>';
+    });
+    return '<details class="admin-plan-file-notes"><summary>工作表识别结果'+(withoutRows?' · '+withoutRows+' 张表未读到所选月份事项':' · '+sheets.length+' 张表')+'</summary><ul>'+results.join('')+'</ul></details>';
+  }
   function previewHtml() {
     if(!imported)return unassignedDirectoryHtml()+'<div class="admin-plan-empty">'+(mode==='ai'?'<b>尚未生成导入预览</b><p>选择项目和月份，上传 Excel 后点击“开始识别”，这里会显示表内各专业事项。这不表示 Excel 内容为空。</p>':'上传 Excel 后先生成预览，确认归属与内容后才会写入。')+'</div>';
     var isAI=mode==='ai',state=aiState(),batch=currentBatch(),editing=(!isAI || advanced && !state.saved) && !(batch && batch.saved);
@@ -739,6 +755,7 @@
     var visible=filteredRows();previewPage=Math.min(previewPage,Math.max(0,Math.ceil(visible.length/pageSize)-1));
     editorContext={key:contextKey(),rows:imported.rows};
     return '<p class="notice" role="status">'+(batch && batch.saved?'本次月份内容已保存，可核对保存时的预览。':isAI && state.saved?'本次已导入 '+state.savedCount+' 份月计划，可核对已保存内容。':'仅预览，尚未写入任何计划。')+esc(imported.file_name)+' · '+imported.rows.length+' 项 · 已选择 '+selected+' 项 · 待分配 '+unresolved+' 项</p>'
+      +(isAI?'':workbookSheetsHtml())
       +summaryHtml()+professionMappingsHtml()+(isAI?assignmentsHtml()+assignmentReviewHtml()+aiRecoveryHtml()+aiCoverageHtml()+aiRegionsHtml():'')
       +(imported.warnings.length?'<details class="admin-plan-file-notes"><summary>'+(isAI?'未导入源行与识别提示':'文件识别提示')+' '+imported.warnings.length+' 条</summary><ul>'+imported.warnings.map(function(warning){var ref=warning.source;return '<li>'+esc(warning.message || warning)+(ref?'（'+esc([ref.sheet,ref.cell || ref.row].filter(Boolean).join(' · '))+'）':'')+'</li>';}).join('')+'</ul></details>':'')
       +(isAI?'<div class="admin-plan-preview-heading"><h3>所有专业合并预览</h3><button type="button" class="btn ghost sm" onclick="AdminPlans.toggleAdvanced()" aria-expanded="'+advanced+'"'+(busy || state.saved?' disabled':'')+'>'+(advanced?'收起手动纠正':'展开手动纠正')+'</button></div>':'')

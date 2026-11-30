@@ -8,6 +8,75 @@ import { makeAdminPlanWorkbook as workbook, adminPlanSheet as sheet, adminPlanRo
 
 const options = { name: '匿名月计划.xlsx', month: '2026-11' };
 
+test('单月预览与双月预览按相同的简写月份标题取事项，不按截止日期跨区块导入', async () => {
+  const bytes = workbook([{ name: '工程', xml: sheet([
+    title(1, '2026年10月'), headers(2),
+    row(3, [inline('C3', '十月事项'), inline('E3', '2026-11-25')]),
+    row(5, [inline('A5', '11月')]), headers(6),
+    row(7, [inline('C7', '十一月工程事项'), inline('E7', '2026-12-05')]),
+    row(9, [inline('A9', '2026年12月份')]), headers(10),
+    row(11, [inline('C11', '十二月事项'), inline('E11', '2026-11-30')])
+  ]) }]);
+  const single = await parseAdminPlanImport(bytes, options);
+  const { batches: [november, december] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(single.rows.map(({name,due}) => [name,due]), [['十一月工程事项','2026-12-05']]);
+  assert.deepEqual(single.rows.map(item => item.source), [{sheet:'工程',row:7,cell:'C7'}]);
+  assert.deepEqual(single.sheets[0].month_blocks, november.sheets[0].month_blocks);
+  assert.deepEqual(november.rows.map(item => item.source), single.rows.map(item => item.source));
+  assert.deepEqual(december.rows.map(item => item.name), ['十二月事项']);
+});
+
+test('同表有月计划时优先读取月计划，只有一个周区块可供所选月核对', async () => {
+  const block = (at, caption, item) => [row(at, [inline('A'+at, caption)]), headers(at+1),
+    row(at+2, [inline('C'+(at+2), item), inline('E'+(at+2), '2026-12-05')])];
+  const week = block(1, '26年11月份第四周工作计划——工程', '十一月工程周事项');
+  const bytes = workbook([
+    {name:'工程',xml:sheet([...week,...block(7,'26年12月份工作计划——工程','十二月工程事项')])},
+    {name:'设计',xml:sheet([...block(1,'26年11月计划','十一月设计月事项'),...block(7,'26年11月第4周计划','设计周事项')])},
+    {name:'成本',xml:sheet([...block(1,'26年11月第一周计划','成本第一周事项'),...block(7,'26年11月第四周计划','成本第四周事项')])}
+  ]);
+  const single = await parseAdminPlanImport(bytes, options);
+  assert.deepEqual(single.rows.map(item=>item.name), ['十一月工程周事项','十一月设计月事项']);
+  assert.deepEqual(single.warnings.map(w=>[w.code,w.source.sheet]), [
+    ['weekly_section_used','工程'],['weekly_sections_skipped','设计'],['weekly_sections_skipped','成本']
+  ]);
+  const {batches:[november,december]} = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(november.rows.map(item=>item.name), single.rows.map(item=>item.name));
+  assert.deepEqual(december.rows.map(item=>item.name), ['十二月工程事项']);
+});
+
+test('可见重复表头的序号及反馈列吻合时借用此前隐藏表头，不读取隐藏事项', async () => {
+  const oldHead = row(2, [inline('A2','事项'), inline('B2','序号'), inline('C2','事项'), inline('D2','完成标准'),
+    inline('E2','计划完成时间'), inline('F2','主责人'), inline('G2','完成情况')], ' hidden="1"');
+  const head = (at, completionColumn) => row(at, [inline('A'+at,'事项'), inline('B'+at,'序号'), inline(completionColumn+at,'完成情况')]);
+  const content = [title(1,'2026年10月'),oldHead,row(3,[inline('C3','隐藏历史事项')], ' hidden="1"'),
+    title(5),head(6,'G'),row(7,[inline('A7','专项计划'),number('B7',1),inline('C7','设计交付事项'),
+      inline('D7','图纸确认'),inline('E7','2026-11-28'),inline('F7','原表责任人'),inline('G7','已完成')])];
+  const bytes = workbook([{name:'设计',xml:sheet(content)}]);
+  const {batches:[november]} = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(november.rows.map(({name,mod,due,progress,reporter_hint})=>[name,mod,due,progress,reporter_hint]),
+    [['设计交付事项','专项计划','2026-11-28','已完成','原表责任人']]);
+  assert.equal(november.rows[0].source_refs.name_cells[0], 's0!C7');
+  assert.ok(november.warnings.some(w=>w.code==='headers_inherited'));
+  const changed = workbook([{name:'设计',xml:sheet(content.map((r,i)=>i===4?head(6,'H'):r))}]);
+  const mismatched = await parseAdminPlanImport(changed, options);
+  assert.equal(mismatched.rows.length, 0);
+  assert.ok(mismatched.warnings.some(w=>w.code==='headers_not_found'));
+});
+
+test('只有内嵌图片的工作表在双月预览单列，混有文字的未标月数据继续待核对', async () => {
+  const image = '<c r="A1" t="str"><f>_xlfn.DISPIMG("ID_fixture",1)</f><v>=DISPIMG("ID_fixture",1)</v></c>';
+  const bytes = workbook([
+    {name:'工程',xml:simple()},
+    {name:'节点图',xml:sheet([row(1,[image])])},
+    {name:'未标月事项',xml:sheet([row(1,[image,inline('B1','待核对工作事项')])])}
+  ]);
+  const result = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.equal(result.batches[0].rows.length, 1);
+  assert.equal(result.batches[0].sheets.find(s=>s.name==='节点图').reason, 'image_only');
+  assert.deepEqual(result.unassigned_regions.map(region=>region.sheet), ['未标月事项']);
+});
+
 test('管理员Excel独立支持300MiB，忽略未使用图片的展开体积但保留原附件及XML安全边界', async () => {
   assert.equal(ADMIN_PLAN_IMPORT_LIMITS.fileBytes, 300 * 1024 * 1024);
   assert.equal(MAX_ATTACHMENT_BYTES, 8 * 1024 * 1024);
