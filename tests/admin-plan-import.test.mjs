@@ -137,6 +137,28 @@ test('completion header synonyms use only physical merged anchors and blank sour
  const bundle=await parseAdminPlanWorkbookBundle(noMonth,{...options,name:'明确11月文件名.xlsx'});assert.ok(bundle.batches.every(batch=>batch.rows.length===0));assert.equal(bundle.unassigned_regions.length,1);assert.equal(bundle.unassigned_regions[0].month,null);
 });
 
+test('monthly results include explicitly labeled unfinished-work explanations even when the main result is blank',async()=>{
+ const bytes=workbook([{name:'成本',xml:sheet([
+  title(1),row(2,[inline('B2','序号'),inline('C2','事项'),inline('E2','计划完成时间'),inline('G2','实际完成情况'),
+    inline('H2','实际完成时间'),inline('I2','未完成事项说明\n原因及措施'),inline('J2','需协调配合')]),
+  row(3,[number('B3',1),inline('C3','仅填写原因的事项'),inline('E3','2026-11-30'),inline('I3','待复核清单'),inline('J3','其他协调原文')]),
+  row(4,[number('B4',2),inline('C4','同时填写完成情况与原因'),inline('E4','2026-11-29'),inline('G4','已完成第一部分'),
+    inline('H4','2026-11-28'),inline('I4','余项待补资料')]),
+ ])}]);
+ const direct=await parseAdminPlanImport(bytes,{...options,evidence:true});
+ const {batches:[november]}=await parseAdminPlanWorkbookBundle(bytes,options);
+ assert.deepEqual(november.rows,direct.rows);
+ assert.deepEqual(direct.rows.map(item=>item.progress),[
+  '未完成事项说明原因及措施：待复核清单',
+  '已完成第一部分\n未完成事项说明原因及措施：余项待补资料',
+ ]);
+ assert.deepEqual(direct.rows.map(item=>[item.due,item.actual_due,item.source_refs.progress_cells]),[
+  ['2026-11-30','',['s0!I3']],
+  ['2026-11-29','2026-11-28',['s0!G4','s0!I4']],
+ ]);
+ assert.equal(direct.rows[1].progress_doc.ops.map(op=>op.insert).join(''),direct.rows[1].progress);
+});
+
 test('adjacent month bundle crosses the year using explicit body month, while cached/error result cells are never evaluated or invented',async()=>{
  const head=r=>row(r,[inline('C'+r,'事项'),inline('D'+r,'完成标准'),inline('E'+r,'计划完成时间'),inline('G'+r,'完成情况')]);
  const bytes=workbook([{name:'工程',xml:sheet([title(1,'12月份'),head(2),row(3,[inline('C3','十二月任务'),'<c r="G3"><f>REMOTE()</f></c>']),title(5,'1月份'),head(6),row(7,[inline('C7','次年一月任务'),'<c r="G7" t="e"><v>#REF!</v></c>'])])}]);
