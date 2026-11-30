@@ -139,7 +139,7 @@ export async function managementRead(pool, user, request = {}, options = {}) {
   const filters = readRequest(request);
   return withManagementRead(pool, user, async (client,profile) => {
     if (materialsOnly(profile) && !['projects','archive'].includes(filters.view)) forbidden();
-    const projects = (await client.query(`SELECT id,name,COALESCE(project_type,'res') AS project_type,
+    const projects = (await client.query(`SELECT id,name,baseline_plan_enabled,COALESCE(project_type,'res') AS project_type,
       COALESCE(display_group,name) AS display_group FROM public.projects ORDER BY sort_order,id`)).rows;
     if (filters.project_id && !projects.some(project => project.id === filters.project_id)) forbidden();
     const result = { projects, project_id: filters.project_id || '', rows: [], has_more: false, next_cursor: null, read_only: true,

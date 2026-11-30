@@ -12,7 +12,7 @@ import { annotateReportProgress, completeFromReport, protectReportedCompletionDa
 
 const fields = (text) => text.split(/\s+/).filter(Boolean);
 export const TABLES = Object.freeze({
-  projects: fields('id name sort_order active created_at camera_url biz_meta project_type display_group reporting_professions'),
+  projects: fields('id name sort_order active created_at camera_url biz_meta project_type display_group reporting_professions baseline_plan_enabled'),
   profiles: fields('user_id name role project_id status created_at biz_line discipline management_viewer viewer_scope viewer_access'),
   project_members: fields('user_id project_id role_in_project created_at'),
   org: fields('id name dept title org_level sort_order'),
@@ -565,6 +565,8 @@ export async function prepareMutation(client, user, request) {
       if (row.role_in_project && !['pm','viewer'].includes(row.role_in_project)) throw new HttpError(400, '项目成员角色不正确');
     } else {
       if (!admin) throw new HttpError(403, '此操作仅限运营管理员或总裁');
+      if (table === 'projects' && Object.hasOwn(row,'baseline_plan_enabled'))
+        throw new HttpError(403, '项目全景计划启用状态由系统维护');
       if (table === 'projects' && row.display_group != null && (typeof row.display_group !== 'string' || !row.display_group.trim() || row.display_group.length > 100 || row.display_group !== row.display_group.trim())) throw new HttpError(400, '项目展示分组不正确');
       if (table === 'project_master') { row.updated_by = profile.name; row.updated_at = new Date().toISOString(); }
       if (table === 'project_phases') {

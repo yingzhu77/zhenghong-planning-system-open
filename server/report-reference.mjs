@@ -99,17 +99,21 @@ const submittedFields = 'id,project_id,period,author_id,author_name,line,submitt
 
 async function addBaselineNodes(client,drafts,week) {
   if (!drafts.length) return;
-  const ids=[...new Set(drafts.flatMap(draft=>draft.scope_project_ids))];
+  const scopeIds=[...new Set(drafts.flatMap(draft=>draft.scope_project_ids))];
+  const projects=(await client.query('SELECT id FROM public.projects WHERE id=ANY($1::text[]) AND baseline_plan_enabled',[scopeIds])).rows;
+  const ids=new Set(projects.map(project=>project.id));
+  if (!ids.size) return;
   const { start, end }=(await client.query(`SELECT day::text AS start,((day+interval '1 month')::date-1)::text AS end
     FROM (SELECT greatest($1::date,least($1::date+6,(now() AT TIME ZONE 'Asia/Shanghai')::date)) AS day) filing`,[week])).rows[0];
   const nodes=(await client.query(`SELECT m.project_id,m.name,m.plan_date::text AS plan,m.forecast_date::text AS forecast,m.standard,
       CASE WHEN j.project_type='com' THEN btrim(m.biz_line) ELSE btrim(m.discipline) END AS profession
     FROM public.milestones m JOIN public.projects j ON j.id=m.project_id
     WHERE m.project_id=ANY($1::text[]) AND m.plan_date BETWEEN $2::date AND $3::date
-      AND (j.project_type='com' OR m.is_key) ORDER BY m.plan_date,m.project_id,m.sort_order,m.id`,[ids,start,end])).rows;
+      AND (j.project_type='com' OR m.is_key) ORDER BY m.plan_date,m.project_id,m.sort_order,m.id`,[[...ids],start,end])).rows;
   // Standalone legacy comprehensive reports use the author's assigned discipline.
   const people=new Map();
   for (const draft of drafts) {
+    if (!draft.scope_project_ids.some(pid=>ids.has(pid))) continue;
     let discipline=draft.line;
     if (discipline==='综合' && !draft.report_scope_id) {
       if (!people.has(draft.project_id)) {

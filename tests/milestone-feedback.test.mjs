@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
 import { createApp } from '../server/app.mjs';
 import { withIdentity } from '../server/database.mjs';
@@ -161,4 +162,41 @@ test('弘坊节点反馈按报告周、模块、账号留存并共享既有审�
       assert.equal(window.end, end);
     }
   });
+
+  await t.test('暂停只影响全景计划，既有弘坊节点、填报和反馈仍可在恢复后使用', async () => {
+    const stored=await list(owner);
+    await admin.query("UPDATE public.projects SET baseline_plan_enabled=false WHERE id='hf'");
+    for (const id of [owner,'ops','pzo']) {
+      const milestones=await call(id,'db',{table:'milestones',filters:[{column:'project_id',value:'hf'}]});
+      assert.deepEqual(milestones,[]);
+      await list(id,id==='ops'?{line:'',view:'management'}:{},403);
+    }
+    const dbRead=(table,project)=>call('ops','db',{table,filters:[{column:'project_id',value:project}]});
+    assert.equal((await dbRead('milestones','outside')).length,1);
+    assert.ok((await dbRead('reports','hf')).length>0);
+    await save(owner,{revision:2,progress:'旧页面不能继续写入'},403);
+    await call('ops','db',{table:'projects',operation:'update',filters:[{column:'id',value:'hf'}],values:{baseline_plan_enabled:true}},403);
+    const httpProjection=await call('ops','project-plan-statistics',{});
+    assert.ok(httpProjection.options.projects.every(project=>project.id!=='hf'));
+    await admin.query("UPDATE public.projects SET baseline_plan_enabled=true WHERE id='hf'");
+    assert.deepEqual((await list(owner)).rows,stored.rows);
+    assert.equal((await dbRead('milestones','hf')).length,4);
+  });
+});
+
+test('057 applies only to the existing Hongfang project and preserves data and a later explicit restart',async t=>{
+  const db=await initializedDatabase({through:56});
+  t.after(()=>db.close());
+  await db.exec(`INSERT INTO public.projects(id,name) VALUES('hf','匿名弘坊'),('other','匿名其他');
+    INSERT INTO public.milestones(project_id,name) VALUES('hf','已录节点'),('other','另一项目节点');
+    INSERT INTO public.plan_versions(project_id,version_name) VALUES('hf','原版本');`);
+  const sql=await readFile(new URL('../db/057-project-baseline-availability.sql',import.meta.url),'utf8');
+  await db.exec(sql);
+  assert.deepEqual((await db.query('SELECT id,baseline_plan_enabled FROM public.projects ORDER BY id')).rows,
+    [{id:'hf',baseline_plan_enabled:false},{id:'other',baseline_plan_enabled:true}]);
+  assert.equal((await db.query('SELECT count(*)::int AS total FROM public.milestones')).rows[0].total,2);
+  assert.equal((await db.query('SELECT count(*)::int AS total FROM public.plan_versions')).rows[0].total,1);
+  await db.exec("UPDATE public.projects SET baseline_plan_enabled=true WHERE id='hf'");
+  await db.exec(sql);
+  assert.equal((await db.query("SELECT baseline_plan_enabled FROM public.projects WHERE id='hf'")).rows[0].baseline_plan_enabled,true);
 });

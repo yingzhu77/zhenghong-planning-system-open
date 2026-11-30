@@ -109,7 +109,7 @@ export async function projectPlanStatistics(pool, user, request = {}) {
     if (actor?.status !== 'approved' || !['ops', 'president', 'pzo'].includes(actor.role)) forbidden();
     // Existing readers treat an absent legacy type as residential. Normalize
     // the read projection so the denominator and filter options agree as well.
-    const allProjects = (await client.query('SELECT id,name,display_group,project_type FROM public.projects ORDER BY sort_order,id')).rows
+    const allProjects = (await client.query('SELECT id,name,display_group,project_type FROM public.projects WHERE baseline_plan_enabled ORDER BY sort_order,id')).rows
       .map(project => ({ ...project, project_type: project.project_type || 'res' }));
     if (filters.project_id && !allProjects.some(row => row.id === filters.project_id)) forbidden();
     const projects = allProjects.filter(row => filters.kind === 'all' || row.project_type === filters.kind), projectMap = new Map(projects.map(row => [row.id, row]));

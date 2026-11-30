@@ -155,6 +155,13 @@ test('弘坊基准节点分期展示、保存回读并沿原完成与延期权�
   assert.ok(await lead.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
   const artifacts='.local/weekly-collaboration-browser';await mkdir(artifacts,{recursive:true});
   await weekly.screenshot({path:artifacts+'/hongfang-baseline-mobile.png'});
+  await fixture.admin.query("UPDATE public.projects SET baseline_plan_enabled=false WHERE id='hf'");
+  await Promise.all([lead.reload(),editor.reload()]);
+  for(const page of [lead,editor]){
+    await expect(page.getByRole('heading',{name:'二、当月计划填报'})).toBeVisible();
+    await expect(page.locator('#baseline-core-summary')).toHaveCount(0);
+    await expect(page.getByRole('heading',{name:/项目全景计划滚动节点计划/})).toHaveCount(0);
+  }
   assert.deepEqual(errors,[]);
 });
 

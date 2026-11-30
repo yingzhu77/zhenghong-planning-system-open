@@ -151,6 +151,14 @@ test('Hongfang projection uses its own rolling dates, distinct monthly feedback 
   const monthly=api.html(model);
   for(const text of ['2026-10-23 至 2026-11-22','月内最新反馈','月内最新的进展','上月待闭环节点','跨月的最后一日节点','10月工作总结','11月工作计划'])assert.ok(monthly.includes(text),text);
   assert.doesNotMatch(monthly,/已经闭环的原计划|其他项目的最后一日节点|月内较旧的进展|前月不投影/);
+  model.projects[0].baseline_plan_enabled=false;
+  const pausedMonthly=api.html(model);
+  assert.doesNotMatch(pausedMonthly,/data-hf-projection|跨月的最后一日节点|月内最新的进展/);
+  assert.match(pausedMonthly,/10月工作总结/);
+  model.target=api.target(selection);
+  const pausedWeekly=api.html(model);
+  assert.doesNotMatch(pausedWeekly,/data-hf-projection|跨月的最后一日节点/);
+  assert.match(pausedWeekly,/其他项目的最后一日节点/);
   assert.ok(monthly.indexOf('data-projection-section="monthly-nodes"')<monthly.indexOf('data-projection-section="monthly-summary"'));
 });
 

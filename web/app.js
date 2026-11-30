@@ -703,6 +703,10 @@
   /* ================= 商业项目辅助 ================= */
 
   function projOf(pid) { return S.projects.filter(function (x) { return x.id === pid; })[0] || null; }
+  function projectBaselineEnabled(pid) {
+    return projOf(pid)?.baseline_plan_enabled!==false
+      && !S.materials.read.some(function(project){return project.id===pid && project.baseline_plan_enabled===false;});
+  }
   function ptype(pid) { var p = projOf(pid); return (p && p.project_type) || 'res'; }
   function isCom(pid) { return ptype(pid) === 'com'; }
   function comMeta(pid) { var p = projOf(pid); return (p && p.biz_meta) || {}; }
@@ -1288,6 +1292,7 @@
   }
   function materialRoute(tab,pid) {
     if(tab==='projectArchive')return S.materials.archive.some(function(p){return p.id===pid;})?'projectArchive':null;
+    if(tab==='mline' && !projectBaselineEnabled(pid))return null;
     if(localMaterialProjects().some(function(p){return p.id===pid;}))return tab;
     if(tab==='mline' && S.profile?.viewer_access==='materials')return null;
     return S.materials.read.some(function(p){return p.id===pid;})?MATERIAL_READ_VIEWS[tab]:null;
@@ -1538,7 +1543,7 @@
       reportedStatus:function(key,options){return window.CompletionReview?.reportedStatus?.(key,options) || '';},
       request:reporterRequest,notify:toast,rollingWindow:personalRollingWindow,
       hongfangContext:function(){
-        if(S.view!=='form' || S.profile?.role!=='pm' || S.pmProject!=='hf' || !canReportBizLine(S.pmLine,'hf'))return null;
+        if(S.view!=='form' || S.profile?.role!=='pm' || S.pmProject!=='hf' || !projectBaselineEnabled('hf') || !canReportBizLine(S.pmLine,'hf'))return null;
         var week=window.PlanningWindows?.periodStart(S.pmPeriod,S.pmReport?.submitted_at || S.pmReport?.created_at);
         return week?{week:week,line:S.pmLine,project_id:'hf'}:null;
       },
@@ -2941,15 +2946,16 @@
     dueList.sort(function (a, b) { return String(a.due).localeCompare(String(b.due)); });
     var myItems = (S.bizItems || []).filter(function (r) { return (r.name || '').trim(); });
     var myNodes = (S.bizNodes || []).filter(function (r) { return (r.name || '').trim(); });
-    var coreWindow = (pid==='hf' && window.BaselineCore?.hongfangWindow()) || personalRollingWindow();
+    var showBaseline=projectBaselineEnabled(pid);
+    var coreWindow = showBaseline && ((pid==='hf' && window.BaselineCore?.hongfangWindow()) || personalRollingWindow());
     var coreOptions=Object.assign({projectId:pid,projectIds:pmScopeProjectIds(),allScopes:!!S.pmReportScope && !professionalPMScope(),
       commercial:commercial,line:S.pmLine,discipline:myDisc(),window:coreWindow},commercial?{}:{keyOnly:false});
-    var coreSection = window.BaselineCore
+    var coreSection = !showBaseline?'':window.BaselineCore
       ? '<div id="baseline-core-summary">' + (pid==='hf'?window.BaselineCore.hongfangPersonalHtml():window.BaselineCore.personalCoreHtml(coreOptions)) + '</div>'
         + (myNodes.length ? '<details><summary>原手填节点与草稿（保留，不参与自动汇总）</summary><div class="tablewrap"><table class="plan-form-table"><thead><tr><th>节点</th><th>计划完成时间</th><th>原记录进展</th></tr></thead><tbody>'
           + myNodes.map(function(n){return '<tr><td>'+richItem(n,'name')+'</td><td>'+esc(sd(n.plan))+'</td><td>'+richItem(n,'prog')+'</td></tr>';}).join('')+'</tbody></table></div></details>' : '')
       : '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
-    var corePlanHtml = '<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>一、项目全景计划滚动节点计划</h3>'
+    var corePlanHtml = !showBaseline?'':'<section class="card plan-form-section"><div class="cardhd plan-section-head"><h3>一、项目全景计划滚动节点计划</h3>'
       + '<span class="plan-section-note" data-baseline-window>'+esc(coreWindow ? coreWindow.start+' 至 '+coreWindow.end : '所选填报周期')+'</span></div>'
       + coreSection + '</section>';
     var odNum = myItems.filter(itemOverdue).length;
@@ -2999,7 +3005,8 @@
       + legacyScopeDraftsHtml()
       + '<details class="plan-help"><summary>项目快览</summary><div class="plan-help-content">'
       + '<div class="plan-quick-stats">' + (commercial ? '<span>开业目标日 <b>' + esc(comMeta(pid).open_date || '未设置') + '</b></span><span>距开业 <b>' + (dOpen !== null ? (dOpen >= 0 ? dOpen + ' 天' : '已过 ' + Math.abs(dOpen) + ' 天') : '—') + '</b></span>' : '<span>住宅专业 <b>'+esc(S.pmLine===LINE_ALL?'住宅综合':S.pmLine)+'</b></span>')
-      + '<span>滚动计划节点 <b>'+(window.BaselineCore?window.BaselineCore.coreRows(coreOptions).length:0)+' 项</b></span><span>当月计划事项 <b>' + myItems.length + ' 项</b></span>'
+      + (showBaseline?'<span>滚动计划节点 <b>'+(window.BaselineCore?window.BaselineCore.coreRows(coreOptions).length:0)+' 项</b></span>':'')
+      + '<span>当月计划事项 <b>' + myItems.length + ' 项</b></span>'
       + '<span>已过完成时间 <b>' + odNum + ' 项</b></span><span>本月到期（含已过期） <b>' + dueList.length + ' 项</b></span><span>本期已提交事项 <b>' + (myItem.total ? myItem.total + ' 项' : '—') + '</b></span></div>'
       + (dueList.length ? '<p class="muted">' + dueList.slice(0, 5).map(function (x) { return richItem(x, 'name') + '（' + esc(sd(x.due)) + '）'; }).join('、') + '</p>' : '')
       + (!commercial && cur && (cur.dev_text || cur.next_items && cur.next_items.length) ? '<details><summary>既有住宅补充记录</summary><div class="revision-content">'+riskCell(cur)+nextCell(cur)+'</div></details>' : '')
@@ -3062,10 +3069,10 @@
       + '<div class="tablewrap"><table><thead><tr><th style="width:15%">项目</th><th style="width:22%">下一个关键节点 / 模块进度</th><th style="width:10%">计划（引导）</th>'
       + '<th style="width:16%">本周预计 / 偏差 / 事项</th><th style="width:8%">状态</th><th style="width:14%">经营双维 / 开业</th><th style="width:8%">本期</th><th></th></tr></thead>'
       + '<tbody>' + rows + '</tbody></table></div></div>'
-      + '<div class="card" style="padding:14px 20px"><div class="muted">下面是本项目（<b>' + esc(projName(S.pmProject)) + '</b>）的节点基线：计划日期是<b>引导值</b>，'
+      + (projectBaselineEnabled(S.pmProject)?'<div class="card" style="padding:14px 20px"><div class="muted">下面是本项目（<b>' + esc(projName(S.pmProject)) + '</b>）的节点基线：计划日期是<b>引导值</b>，'
       + '此处只读查看，节点申报请到「项目资料 → 项目计划」。切换项目即可查看其他项目基线。</div><button class="btn ghost sm" data-project="'+esc(S.pmProject)+'" onclick="App.view(\'mline\',null,this.dataset.project)">前往项目计划</button></div>'
       + baseCard(S.pmProject, true)
-      + '<div class="card"><h3>说明</h3><div class="muted">基线只用于「提醒该想什么」。计划本身可以调整，但每一次调整都应当在周报里说明原因——这才是训练。</div></div>';
+      + '<div class="card"><h3>说明</h3><div class="muted">基线只用于「提醒该想什么」。计划本身可以调整，但每一次调整都应当在周报里说明原因——这才是训练。</div></div>':'');
   }
 
   /* 节点基线卡片：PM 端并入「我的项目」页，也可单独作为一页 */
@@ -4029,6 +4036,7 @@
     return windows?.rollingReportWindow(windows.periodStart(overviewPeriod()),reports);
   }
   function overviewNodeHtml(reports,pid,line,commercial,projectIds) {
+    if(!(projectIds || [pid]).some(projectBaselineEnabled))return '';
     if(!window.BaselineCore)return '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
     var discipline=!commercial && S.overviewUI.discipline || line,selected=!commercial && !!S.overviewUI.discipline;
     return window.BaselineCore.coreHtml(Object.assign({projectId:pid,projectIds:projectIds,commercial:commercial,line:line,bizLine:line,discipline:discipline,allScopes:!!projectIds && !selected,
@@ -4220,7 +4228,7 @@
     return '<div class="overview-report">'+reports.map(function(r){return '<div class="overview-report-meta" data-report-id="'+esc(r.id)+'">'+esc(r.author_name || '未记录填报人')
       +' · '+esc(r.line || LINE_ALL)+(r.updated_at || r.submitted_at?' · '+esc(fmtTime(r.updated_at || r.submitted_at)):'')
       +reportHistoryButton(r)+'</div>';}).join('')+'<div class="overview-report-grid overview-report-sections">'
-      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+overviewNodeHtml(reports,pid,line,commercial)+'</section>'
+      +(projectBaselineEnabled(pid)?'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+overviewNodeHtml(reports,pid,line,commercial)+'</section>':'')
       +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+overviewPlanHtml(reports,pid,line,commercial)+'</section>'
       +(!skipMeetings && !overviewHistorical() && window.OverviewMeetings?window.OverviewMeetings.html(pid,line,commercial,knownLines || (commercial?businessLinesForProject(pid):DISCIPLINES)):'')
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+overviewCoordHtml(reports)+'</section>'
@@ -5280,7 +5288,7 @@
   }
 
   function canUseProjectPlan() {
-    return canReadArchive() && (localMaterialProjects().length>0
+    return canReadArchive() && (localMaterialProjects().some(function(project){return projectBaselineEnabled(project.id);})
       || canReadManagement() && S.profile.viewer_access!=='materials');
   }
   function planningNavItems() {

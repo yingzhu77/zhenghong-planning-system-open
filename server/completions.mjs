@@ -206,6 +206,12 @@ export async function requestCompletion(pool, user, request) {
   });
 }
 
+async function ensureMilestonePlanOpen(client, row) {
+  if (row.kind !== 'milestone') return;
+  const { enabled } = (await client.query('SELECT app_private.baseline_plan_enabled($1) AS enabled',[row.project_id])).rows[0];
+  if (!enabled) fail(409, '该项目的全景计划已暂停，原申请已保留', 'baseline_plan_paused');
+}
+
 export async function reviewCompletion(pool, user, request) {
   input(request, ['id', 'expected_revision', 'decision', 'note', 'rich_text']);
   const recordId = id(request.id), expected = revision(request.expected_revision), decision = request.decision;
@@ -223,6 +229,7 @@ export async function reviewCompletion(pool, user, request) {
     const row = (await client.query('SELECT * FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
     if (!row) fail(403, '申报不存在或当前审核权限已变更', 'completion_forbidden');
     if (row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
+    await ensureMilestonePlanOpen(client, row);
     if (!(await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', [row.kind, row.source_key, row.project_id, row.report_id])).rows[0].allowed) fail(403, '此协调事项由发起人确认，其他事项由运营审核', 'completion_forbidden');
     if (row.request_type === 'extension' && decision === 'reopen') fail(409, '已批准延期保留为历史，如需延后请另行申请', 'invalid_transition');
     if ((decision === 'reopen' && row.status !== 'approved') || (decision !== 'reopen' && row.status !== 'pending')) fail(409, '当前申报状态不支持此审核操作', 'invalid_transition');
@@ -262,6 +269,7 @@ export async function withdrawCompletion(pool, user, request) {
     await lockSource(client, keyRow.source_key);
     const row = (await client.query('SELECT * FROM public.completion_requests WHERE id=$1 AND owner_id=$2 FOR UPDATE', [recordId, user.id])).rows[0];
     if (!row || row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
+    await ensureMilestonePlanOpen(client, row);
     if (row.status !== 'pending') fail(409, '只有待审核申报可以撤回', 'invalid_transition');
     const saved = (await client.query("UPDATE public.completion_requests SET status='withdrawn' WHERE id=$1 RETURNING " + fields, [row.id])).rows[0];
     if (!saved) fail(403, '申报不存在或已失去访问权限', 'completion_forbidden');

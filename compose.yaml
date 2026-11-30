@@ -69,6 +69,7 @@ services:
       - ./db/054-project-archive-access.sql:/docker-entrypoint-initdb.d/054-project-archive-access.sql:ro
       - ./db/055-project-archive-duplicates.sql:/docker-entrypoint-initdb.d/055-project-archive-duplicates.sql:ro
       - ./db/056-hongfang-milestone-feedback.sql:/docker-entrypoint-initdb.d/056-hongfang-milestone-feedback.sql:ro
+      - ./db/057-project-baseline-availability.sql:/docker-entrypoint-initdb.d/057-project-baseline-availability.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

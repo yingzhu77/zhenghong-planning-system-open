@@ -45,7 +45,7 @@ async function readScope(client, line, week) {
       AND COALESCE(scope_week,app_private.weekly_collaboration_existing_report_week(period,submitted_at))=$2::date
   )
   SELECT
-    app_private.hongfang_feedback_read($1,$2::date) AS allowed,
+    app_private.baseline_plan_enabled('hf') AND app_private.hongfang_feedback_read($1,$2::date) AS allowed,
     app_private.hongfang_feedback_write($1,$2::date) AS can_write,
     day::text AS start, ((day+interval '1 month')::date-1)::text AS end
   FROM filing`, [line, week])).rows[0];
