@@ -140,7 +140,11 @@
       try{selection();refresh();}catch(error){summaryMonth=previous;mount();cfg.notify('请选择有效的总结月份。','err');}
     };
     host.querySelector('[data-meeting-show]').onclick=function(){var value=selection();if(value)show(value);};
-    host.querySelector('[data-meeting-reload]').onclick=function(){if(lastSent)show(lastSent);};
+    host.querySelector('[data-meeting-reload]').onclick=function(){
+      if(!lastSent || !active())return;
+      pending=true;error='';connected=false;
+      child.location.reload();mount();
+    };
     host.querySelector('[data-meeting-previous]').onclick=function(){send('scroll',{direction:'previous'});};
     host.querySelector('[data-meeting-next]').onclick=function(){send('scroll',{direction:'next'});};
     host.querySelector('[data-meeting-focus]').onclick=function(){if(active())child.focus();};

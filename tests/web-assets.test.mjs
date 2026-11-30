@@ -62,6 +62,14 @@ test('only versioned public assets are immutable; HTML revalidates and APIs stay
   assert.equal(home.headers.get('cache-control'), 'no-cache, max-age=0, must-revalidate');
   const html = await home.text();
   const manifest = JSON.parse(html.match(/id="planning-assets"[^>]*>(.*?)<\/script>/s)[1]);
+  const display = await fetch(base + '/meeting-display.html');
+  assert.equal(display.status, 200);
+  assert.equal(display.headers.get('cache-control'), 'no-cache, max-age=0, must-revalidate');
+  assert.equal(await display.text(), await (await fetch(base + manifest['meeting-display.html'])).text());
+  const stale = await fetch(base + '/assets/0000000000000000/meeting-display.html', { redirect: 'manual' });
+  assert.equal(stale.status, 302);
+  assert.equal(stale.headers.get('location'), '/meeting-display.html');
+  assert.equal(stale.headers.get('cache-control'), 'no-store');
   let hashesAtRequestTime = 0;
   const etag = app.get('etag fn');
   app.set('etag', (body, encoding) => {

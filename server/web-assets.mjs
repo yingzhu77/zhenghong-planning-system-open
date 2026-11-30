@@ -64,5 +64,5 @@ export function webAssets(webRoot, makeETag) {
     // by ETag, so repeat visits reuse this body when the release is unchanged.
     .replace('__PAGE_STYLES__', () => ['styles.css', 'planning-ui.css','report3-layout.css','personal-report4.css'].map(name => responses.get(manifest[name]).body.toString('utf8')).join('\n'))
     .replace('__ASSET_MANIFEST__', JSON.stringify(manifest));
-  return { html, responses };
+  return { html, responses, meetingDisplay: responses.get(manifest['meeting-display.html']) };
 }

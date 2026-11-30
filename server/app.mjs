@@ -454,9 +454,18 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
     res.set('Cache-Control','no-cache, max-age=0, must-revalidate').type('html');
     sendWebContent(req,res,indexPage);
   });
+  app.get('/meeting-display.html', (req, res) => {
+    res.set('Cache-Control','no-cache, max-age=0, must-revalidate').type('html');
+    sendWebContent(req,res,assets.meetingDisplay);
+  });
   app.get(/^\/assets\//, (req, res, next) => {
     const asset = assets.responses.get(req.path);
-    if (!asset) return next();
+    if (!asset) {
+      if (/^\/assets\/[a-f0-9]{16}\/meeting-display\.html$/.test(req.path)) {
+        return res.set('Cache-Control','no-store').redirect('/meeting-display.html');
+      }
+      return next();
+    }
     res.set('Cache-Control','public, max-age=31536000, immutable').type(path.extname(asset.name));
     sendWebContent(req,res,asset);
   });

@@ -332,6 +332,13 @@ test('第49周住宅和商业月度会展示11月汇报与12月计划，协同�
   await expect(other).toBeFocused();
   await display.getByRole('button',{name:'2026年11月工作汇报',exact:true}).click();
   await display.screenshot({path:path.join(artifacts,'month-boundary-commercial-1560.png')});
+  await page.locator('[data-meeting-toggle]').click();
+  await page.locator('[data-meeting-month]').fill('2026-10');
+  const refreshedMonthly = display.waitForNavigation({waitUntil:'domcontentloaded'});
+  await page.locator('[data-meeting-reload]').click();await refreshedMonthly;
+  await expect(summary.getByRole('heading',{name:/11月工作总结/})).toBeVisible();
+  await expect(plans).toContainText('商业十二月协同编制事项');
+  await expect(display.locator('#meeting-display-status')).toHaveText('已暂停跟随 · 保持当前内容');
   const draftRead=(line,ids=[pid])=>page.request.post(runtime.url+'/api/monthly-plans/meeting-drafts',
     {headers:{Origin:runtime.url},data:{project_ids:ids,month:'2026-12',line}});
   assert.deepEqual((await (await draftRead('工程')).json()).data,[]);
@@ -479,7 +486,10 @@ test('commercial and historical selection follow, failed reads retry and delayed
     if(fail && body.table==='reports'){fail=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{message:'隔离读取失败'},data:null})});}
     return route.continue();
   });
-  await page.locator('[data-meeting-reload]').click();await expect(display.locator('#meeting-screen')).toContainText('隔离读取失败');
+  assert.equal(new URL(display.url()).pathname, '/meeting-display.html');
+  const refresh = display.waitForNavigation({waitUntil:'domcontentloaded'});
+  await page.locator('[data-meeting-reload]').click();await refresh;
+  await expect(display.locator('#meeting-screen')).toContainText('隔离读取失败');
   await expect(display.locator('#meeting-screen')).not.toContainText('甲项目已确认事项');
   await page.locator('[data-meeting-reload]').click();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   await display.unroute('**/api/db');

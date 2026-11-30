@@ -1543,7 +1543,7 @@
     planningAITransactions.delete(request.receipt_id);renderShell(true);return result;
   }
   function configureReporter() {
-    if(window.MeetingController)window.MeetingController.configure({getContext:meetingContext,displayUrl:assetUrl('meeting-display.html'),notify:toast});
+    if(window.MeetingController)window.MeetingController.configure({getContext:meetingContext,displayUrl:'/meeting-display.html',notify:toast});
     if(window.ReportReference)window.ReportReference.configure({getContext:reportReferenceContext,loadReports:loadReferenceReports,loadLive:loadLiveReferences,
       projectName:projName,snapshotHtml:function(report){return reportSnapshotHtml(report,{reference:true});},
       draftHtml:function(report){return reportSnapshotHtml(report,{reference:true,draft:true});}});
