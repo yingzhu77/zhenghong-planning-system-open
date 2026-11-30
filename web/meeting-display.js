@@ -1,11 +1,11 @@
 (function(global){
   'use strict';
-  var id=location.hash.slice(1),parent=global.opener,uid='',active=null,serial=0,abort=null,parentReady=false,loaded=false,authBusy=false;
+  var id=location.hash.slice(1),parent=global.opener,uid='',active=null,serial=0,abort=null,parentReady=false,loaded=false,authBusy=false,operatorRequired=false;
   var screen=document.getElementById('meeting-screen'),status=document.getElementById('meeting-display-status');
   var profession=document.getElementById('meeting-profession'),professions=[],shownProfessions=[];
   function professionOptions(values){professions=Array.isArray(values)?Array.from(new Set(values.filter(function(value){return typeof value==='string' && value && value.length<=200;}))).slice(0,100):[];profession.replaceChildren();[''].concat(professions).forEach(function(value){var option=document.createElement('option');option.value=value;option.textContent=value==='__unassigned__'?'未归专业':value || '全部专业';profession.appendChild(option);});profession.value=active && active.line || '';profession.disabled=!loaded || !active || active.kind==='arrangement' || !professions.length;}
   function send(type,extra){if(parent && !parent.closed)parent.postMessage(Object.assign({app:'planning-meeting-v1',id:id,type:type},extra || {}),location.origin);}
-  function clear(message){serial++;if(abort)abort.abort();abort=null;loaded=false;profession.disabled=true;screen.replaceChildren();var node=document.createElement('div');node.className='meeting-wait';node.textContent=message;screen.appendChild(node);status.textContent=message;}
+  function clear(message){serial++;if(abort)abort.abort();abort=null;loaded=false;operatorRequired=false;profession.disabled=true;screen.replaceChildren();var node=document.createElement('div');node.className='meeting-wait';node.textContent=message;screen.appendChild(node);status.textContent=message;}
   async function show(value,sequence){
     var token=++serial;if(abort)abort.abort();abort=new AbortController();loaded=false;
     profession.disabled=true;
@@ -13,7 +13,7 @@
     try{
       var selection=MeetingView.target(value),model=await MeetingView.read(uid,selection,abort.signal);
       if(token!==serial)return;
-      active=selection;screen.innerHTML=MeetingView.html(model);screen.scrollTop=0;loaded=true;
+      active=selection;screen.innerHTML=MeetingView.html(model);screen.scrollTop=0;loaded=true;operatorRequired=model.operatorRequired===true;
       shownProfessions=professions.slice();
       professionOptions(professions);
       status.textContent='已展示 · '+model.readAt;
@@ -41,8 +41,14 @@
     if(!owns){clear('管理员连接已断开，内容已收起。');parentReady=false;active=null;uid='';return;}
     if(!active || authBusy)return;
     authBusy=true;var generation=serial,checked=active;
-    try{await MeetingView.authorize(uid,checked);}catch(error){if(generation===serial && checked===active){clear(error.message || '授权检查失败，内容已收起。');send('failed',{message:error.message || '授权检查失败'});}}finally{authBusy=false;}
+    try{await MeetingView.authorize(uid,checked,undefined,operatorRequired);}catch(error){if(generation===serial && checked===active){clear(error.message || '授权检查失败，内容已收起。');send('failed',{message:error.message || '授权检查失败'});}}finally{authBusy=false;}
   }
+  screen.addEventListener('click',function(event){
+    var section=event.target.closest('[data-meeting-jump]')?.dataset.meetingJump;
+    if(!loaded || !['monthly-summary','monthly-plans'].includes(section))return;
+    var target=screen.querySelector('[data-projection-section="'+section+'"]');
+    if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'});}
+  });
   document.getElementById('meeting-fullscreen').onclick=async function(){try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen();}catch(error){status.textContent='请使用浏览器全屏功能或最大化窗口。';}};
   profession.onchange=function(){if(!loaded || !active || active.kind==='arrangement')return;profession.disabled=true;status.textContent='已暂停跟随 · 正在读取所选专业…';send('profession',{line:profession.value});};
   var font=22;function resize(amount){font=Math.max(16,Math.min(34,font+amount));document.documentElement.style.setProperty('--meeting-font',font+'px');}

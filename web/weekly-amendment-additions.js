@@ -27,7 +27,7 @@
     function addCoordination(){
       const id=global.crypto.randomUUID(),field=document.createElement('fieldset');
       field.innerHTML='<legend>新增协调事项</legend><div class="f2"><label>项目<select data-project></select></label>'
-        +'<label>接收人<select data-person><option value="">正在读取…</option></select></label></div>'
+        +'<div>'+global.App.coordinationPersonPicker('<select data-person aria-label="接收人" disabled><option value="">正在读取…</option></select>',true)+'</div></div>'
         +'<div>协调事项内容</div><div class="collaboration-editor" data-what></div>'
         +'<label>最晚日期<input type="date" data-by></label> <button type="button" class="btn ghost sm" data-remove>移除这条</button>';
       list.append(field);
@@ -46,9 +46,15 @@
       availablePeople().then(people=>{
         if(!rows.has(id))return;
         person.replaceChildren(new Option(people.length?'请选择接收人':'当前项目范围内没有可选接收人',''));
-        people.forEach(p=>person.add(new Option(p.name,p.user_id)));
+        people.forEach(p=>{
+          const option=new Option(p.name,p.user_id);
+          option.dataset.personName=p.name;
+          person.add(option);
+        });
+        person.disabled=!people.length;
+        field.querySelector('.coord-person-picker input').disabled=!people.length;
       }).catch(error=>{if(rows.has(id)){person.replaceChildren(new Option('读取失败，请移除后重新添加',''));feedback(error.message);}});
-      person.focus();notify();
+      notify();
     }
     function drawFiles(){
       library.replaceChildren();

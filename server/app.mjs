@@ -8,7 +8,7 @@ import { listReporterTasks, saveReporterTask, listProjectPeople, assignLeaderReq
 import { listProjectLibrary, setLibraryPassword, unlockProjectLibrary, uploadProjectDocument, withdrawProjectDocument, loadProjectDocument, MAX_LIBRARY_BYTES } from './project-library.mjs';
 import { listArchiveProjects, listProjectArchive, reviewProjectArchive, listArchiveGrants, saveArchiveGrant, loadProjectArchiveFile } from './project-archive.mjs';
 import { listCoordinationTasks } from './coordination-tasks.mjs';
-import { listMonthlyPlans, confirmMonthlyPlan, withdrawMonthlyPlan } from './monthly-plans.mjs';
+import { listMonthlyPlans, listMonthlyMeetingDrafts, confirmMonthlyPlan, withdrawMonthlyPlan } from './monthly-plans.mjs';
 import {listAdminPlanBatches,withdrawAdminPlanBatch} from './admin-plan-batches.mjs';
 import { assertAdminPlanOperator, getAdminPlanContext, previewAdminPlanRows, saveAdminMonthlyPlans } from './admin-monthly-plans.mjs';
 import { ADMIN_PLAN_IMPORT_LIMITS, parseAdminPlanImport, parseAdminPlanEvidence, parseAdminPlanWorkbookBundle } from './admin-plan-import.mjs';
@@ -186,6 +186,9 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       res.json({ data: await handler(pool, req.user, req.body ?? {}), error: null });
     }));
   }
+  app.post('/api/monthly-plans/meeting-drafts', auth.requireUser, express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
+    res.set('Cache-Control', 'no-store').json({ data: await listMonthlyMeetingDrafts(pool, req.user, req.body ?? {}), error: null });
+  }));
   const adminPlanOperator = (req, res, next) => {
     assertAdminPlanOperator(pool, req.user).then(() => next(), next);
   };

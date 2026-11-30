@@ -2312,6 +2312,37 @@
   }
   /* 研判行：排除其他行已选（同一行自己可回显） */
   function nodeOptions(selected, selfIdx) { return nodeListOptions(selected, pickedNames(selfIdx), '请选择关键节点…'); }
+  function coordinationPersonPicker(select,disabled) {
+    return '<div class="coord-person-picker"><input type="search" autocomplete="off" aria-label="搜索协调对象姓名" placeholder="输入姓名搜索"'
+      +(disabled?' disabled':'')+' oninput="if(!event.isComposing)App.searchCoordinationPeople(this)"'
+      +' oncompositionend="App.searchCoordinationPeople(this)" onkeydown="App.searchCoordinationPeople(this,event)">'
+      +select+'<small role="status"></small></div>';
+  }
+  function searchCoordinationPeople(input,event) {
+    var picker=input.parentElement,select=picker.querySelector('select');
+    if(!select || input.disabled || event?.isComposing)return;
+    var query=input.value.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+    if(event && !['Enter','ArrowDown'].includes(event.key))return;
+    var options=select.coordinationOptions || (select.coordinationOptions=Array.from(select.options));
+    var matching=options.filter(function(option){
+      return option.dataset.personName?.normalize('NFKC').toLowerCase().replace(/\s+/g,'').includes(query);
+    });
+    var matches=new Set(matching);
+    var chosen=select.selectedOptions[0];
+    select.replaceChildren(...options.filter(function(option){
+      return !query || !option.dataset.personName || option===chosen || matches.has(option);
+    }));
+    if(chosen)chosen.selected=true;
+    picker.querySelector('[role="status"]').textContent=query?(matching.length?'匹配 '+matching.length+' 人':'未找到匹配姓名'):'';
+    if(!event)return;
+    if(event.key==='ArrowDown' || event.key==='Enter' && query){
+      event.preventDefault();
+      if(event.key==='Enter' && matching.length===1){
+        select.value=matching[0].value;
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+      }else if(matching.length)select.focus();
+    }
+  }
   function orgOptions(row) {
     var opts = ['<option value="">选择协调对象</option>'];
     var people=S.projectPeople || [];
@@ -2320,7 +2351,7 @@
     }
     people.forEach(function (person) {
       var detail=person.role==='viewer'?'只读协调对象':person.discipline || person.biz_line || ROLE_LABEL[person.role] || '';
-      opts.push('<option value="'+esc(person.user_id)+'"'+(row.who_id===person.user_id?' selected':'')+'>'
+      opts.push('<option value="'+esc(person.user_id)+'" data-person-name="'+esc(person.name)+'"'+(row.who_id===person.user_id?' selected':'')+'>'
         +esc(person.name+(detail?'（'+detail+'）':''))+'</option>');
     });
     return opts.join('');
@@ -2497,11 +2528,13 @@
         options+='<option value="'+esc(row.who_id)+'" selected>'+esc((row.who || row.who_id)+'（待核对）')+'</option>';
       options+=people.map(function(p){
         var detail=p.role==='viewer'?'只读协调对象':p.discipline || p.biz_line || ROLE_LABEL[p.role] || '';
-        return '<option value="'+esc(p.user_id)+'"'+(p.user_id===row.who_id?' selected':'')+'>'+esc(p.name+(detail?'（'+detail+'）':''))+'</option>';
+        return '<option value="'+esc(p.user_id)+'" data-person-name="'+esc(p.name)+'"'+(p.user_id===row.who_id?' selected':'')+'>'+esc(p.name+(detail?'（'+detail+'）':''))+'</option>';
       }).join('');
       var phases=scoped?'<select id="wc_project_'+i+'" aria-label="协调事项分期" onchange="App.weeklyCoordinationProject()"'+disabled+'>'
         +'<option value="">请选择分期</option>'+projects.map(function(id){return '<option value="'+esc(id)+'"'+(id===pid?' selected':'')+'>'+esc(projName(id))+'</option>';}).join('')+'</select>':'';
-      return '<div class="nextitem plan-coord-row" data-row>'+phases+'<select id="wc_who_'+i+'" aria-label="协调对象" onchange="App.captureWeeklyCoordination()"'+disabled+'>'+options+'</select>'
+      var personDisabled=Boolean(disabled || scoped && !pid);
+      return '<div class="nextitem plan-coord-row" data-row>'+phases+coordinationPersonPicker(
+        '<select id="wc_who_'+i+'" aria-label="协调对象" onchange="App.captureWeeklyCoordination()"'+(personDisabled?' disabled':'')+'>'+options+'</select>',personDisabled)
         +'<textarea id="wc_what_'+i+'" rows="1" data-grow data-rich aria-label="协调内容" oninput="App.grow(this);App.captureWeeklyCoordination()" placeholder="需要对方做什么"'+disabled+'>'+esc(row.what || '')+'</textarea>'
         +'<input type="date" id="wc_by_'+i+'" aria-label="协调最晚时间" value="'+esc(row.by || '')+'" onchange="App.captureWeeklyCoordination()"'+disabled+'>'
         +'<button type="button" class="rowdel" title="移除这一行" aria-label="移除这一行" onclick="App.removeWeeklyCoordination('+i+')"'+disabled+'>✕</button></div>';
@@ -2936,7 +2969,8 @@
     }).join('');
     if(!itemRows)itemRows='<tr><td colspan="'+(commercial?6:7)+'" class="empty">添加本月计划事项。确认后计划列固定。</td></tr>';
     var coordHtml = S.coordRows.map(function (r, i) {
-      return '<div class="nextitem plan-coord-row" data-row><select id="co_who_' + i + '" aria-label="协调对象">' + orgOptions(r) + '</select>'
+      return '<div class="nextitem plan-coord-row" data-row>'+coordinationPersonPicker(
+        '<select id="co_who_' + i + '" aria-label="协调对象">' + orgOptions(r) + '</select>',false)
         + '<textarea rows="1" data-grow data-rich id="co_what_' + i + '" oninput="App.grow(this)" placeholder="需要对方做什么">' + esc(r.what || '') + '</textarea>'
         + '<input type="date" aria-label="协调最晚时间" id="co_by_' + i + '" value="' + esc(dstr(r.by)) + '"></div>';
     }).join('');
@@ -6185,6 +6219,8 @@
     },
 
     addCoord: function () { snapDraft(); S.coordRows.push({}); renderShell(true); saveDraft(true); },
+    coordinationPersonPicker:coordinationPersonPicker,
+    searchCoordinationPeople:searchCoordinationPeople,
 
     captureWeeklyCoordination:captureWeeklyCoordination,
     weeklyCoordinationProject:function(){

@@ -118,7 +118,8 @@
       +(selected?'<label>会议模式<select data-meeting-mode'+(commercial?'':' disabled')+'>'
         +(commercial?'<option value="weekly"'+(!monthly?' selected':'')+'>周例会</option>':'')
         +'<option value="monthly"'+(monthly?' selected':'')+'>'+(commercial?'月度会':'月度计划会')+'</option></select></label>':'')
-      +(monthly?'<label>总结月份<input type="month" data-meeting-month value="'+esc(selected.summaryMonth)+'"></label>':'')
+      +(monthly?'<label>总结月份<input type="month" data-meeting-month value="'+esc(selected.summaryMonth)+'"></label>'
+        +'<span class="meeting-plan-month">计划月份 '+esc(global.MeetingView.months(selected).plan)+'</span>':'')
       +(commercial && !monthly?'<label>投影内容<select data-meeting-section>'+Object.keys(global.MeetingView.sections).filter(function(key){
         return key!=='monthly' && (key!=='nodes' || hasBaselineProjects(selected,context()));
       }).map(function(key){return '<option value="'+key+'"'+(selected.section===key?' selected':'')+'>'+esc(global.MeetingView.sections[key])+'</option>';}).join('')+'</select></label>':'')

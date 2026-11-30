@@ -26,7 +26,8 @@ function controllerFixture(){
     setInterval:fn=>{const id=++timerId;intervals.set(id,fn);return id;},clearInterval:id=>intervals.delete(id),
     setTimeout:fn=>{const id=++timerId;timeouts.set(id,fn);return id;},clearTimeout:id=>timeouts.delete(id),
     addEventListener:(name,fn)=>{if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn),
-    MeetingView:{sections:{all:'完整周报',monthly:'月度会议（总结＋计划）',plans:'当月计划'},esc:value=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;'),target:value=>{
+    MeetingView:{sections:{all:'完整周报',monthly:'月度会议（总结＋计划）',plans:'当月计划'},esc:value=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;'),
+      months:value=>({plan:value.summaryMonth==='2026-09'?'2026-10':'2026-11'}),target:value=>{
       const next=JSON.parse(JSON.stringify(value));
       if(next.section==='monthly'){
         next.summaryMonth=next.summaryMonth || '2026-10';
@@ -234,8 +235,8 @@ test('projection media accepts only the registered project excerpt and never fal
   ]};
   const html=context.MeetingView.html(model);assert.ok(html.includes('src="'+url+'"'));assert.doesNotMatch(html,/original\.pdf|跨项目不显示|href="[^"]*scheme-previews/);
 });
-async function fixture(t){
-  const runtime=await startPlanningAiLocal({mode:'local-acceptance'});t.after(()=>runtime.close());
+async function fixture(t,now){
+  const runtime=await startPlanningAiLocal({mode:'local-acceptance',now});t.after(()=>runtime.close());
   const admin=testPool(runtime.db,null),root='ai-local-acceptance-user',owner='meeting-owner',leader='meeting-leader';
   await admin.query("INSERT INTO public.projects(id,name,project_type) VALUES('meeting-a','示例住宅甲','res'),('meeting-b','示例住宅乙','res')");
   await admin.query("INSERT INTO public.profiles(user_id,name,role,status,project_id,discipline) VALUES($1,'示例工程负责人','pm','approved','meeting-a','工程'),($2,'示例提出领导','president','approved',NULL,NULL)",[owner,leader]);
@@ -249,7 +250,8 @@ async function fixture(t){
     rich_text:{v:1,fields:{'biz.items.0.prog':{ops:[{insert:'原进展需要保留',attributes:{bold:true,color:'#d81e06'}}]},
       'biz.followups.0.progress':{ops:[{insert:'协调进展已提交',attributes:{bold:true}}]}}}}});
   for(const [pid,name] of [['meeting-a','甲项目已确认事项'],['meeting-b','乙项目已确认事项']]){
-    await confirmMonthlyPlan(runtime.pool,{id:owner},{project_id:pid,line:'工程',month:runtime.scope.month,
+    const weekEnd=new Date(Date.parse(runtime.scope.week+'T00:00:00Z')+6*86400000).toISOString();
+    await confirmMonthlyPlan(runtime.pool,{id:owner},{project_id:pid,line:'工程',month:weekEnd.slice(0,7),
       items:[{source_id:'meeting-plan-item',mod:'工程',name,due:runtime.scope.week}],
       rich_text:{v:1,fields:{'items.0.name':{ops:[{insert:name,attributes:{bold:true,color:'#d81e06'}}]}}}});
   }
@@ -263,11 +265,67 @@ async function fixture(t){
     if(/\/(?:save|replace|confirm|request|review|upload|chat)$/.test(request.url()))writes.push({url:request.url(),body});
   });}
   browserContext.on('page',observe);observe(page);
+  if(now)await page.clock.setFixedTime(now);
   await page.goto(runtime.url);await page.locator('#email').fill(runtime.account.email);await page.locator('#password').fill(runtime.account.password);
   await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('#overviewFilter')).toBeVisible();
   await page.locator('#overviewFilter').selectOption('示例住宅甲');
   return {runtime,admin,root,owner,leader,page,browserContext,errors,writes};
 }
+test('第49周住宅和商业月度会展示11月汇报与12月计划，协同待确认稿只向管理员显示',async t=>{
+  const f=await fixture(t,new Date('2026-11-30T06:00:00Z')),{page,admin,runtime,owner}=f;
+  const pid=runtime.scope.project_id,line=runtime.scope.line;
+  const november='2026-11-01',december='2026-12-01';
+  await admin.query(`INSERT INTO public.reports(project_id,period,author_id,author_name,line,submitted_at,biz)
+    VALUES ($1,'2026-11-09',$2,'示例商业提报人',$3,'2026-11-09 01:00+00',$4::jsonb),
+           ($1,'2026-11-16',$2,'示例商业提报人',$3,'2026-11-16 01:00+00',$5::jsonb)`,
+    [pid,owner,line,JSON.stringify({items:[{source_id:'same',mod:line,name:'商场机电月内跟进',prog:'商业月内旧反馈'}]}),
+      JSON.stringify({items:[{source_id:'same',mod:line,name:'商场机电月内跟进',prog:'商业月内最新反馈'}]})]);
+  await confirmMonthlyPlan(runtime.pool,{id:owner},{project_id:'meeting-a',line:'工程',month:november.slice(0,7),
+    items:[{source_id:'nov_res_confirmed',mod:'工程',name:'住宅仅确认的十一月事项',due:'2026-11-30'}]});
+  await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES ($1,$2,'pm')",[owner,pid]);
+  await admin.query('UPDATE public.profiles SET biz_line=$1 WHERE user_id=$2',[line,owner]);
+  await admin.query(`INSERT INTO app_private.weekly_collaboration_drafts(project_id,line,week,submitter_id,configured_by,member_ids)
+      VALUES($1,$2,'2026-11-30',$3,$4,ARRAY[$3]);
+  `,[pid,line,owner,f.root]);
+  await admin.query(`INSERT INTO app_private.collaboration_monthly_drafts(id,project_id,line,plan_month,owner_id,origin_week,items)
+    VALUES(gen_random_uuid(),$1,$2,$3,$4,'2026-11-30','[{"source_id":"dec_draft","mod":"机电","name":"商业十二月协同编制事项","due":"2026-12-21"}]')`,[pid,line,december,owner]);
+  await page.getByRole('button',{name:'刷新数据',exact:true}).click();
+  const popup=page.waitForEvent('popup');
+  await page.getByRole('button',{name:'开启会议投影',exact:true}).click();
+  const display=await popup;
+  const summary=display.locator('[data-projection-section="monthly-summary"]'),plans=display.locator('[data-projection-section="monthly-plans"]');
+  await expect(summary.getByRole('heading',{name:/11月工作总结/})).toBeVisible();
+  await expect(summary).toContainText('住宅仅确认的十一月事项');
+  await expect(summary).toContainText('暂无已提交周报反馈');
+  await expect(plans.getByRole('heading',{name:/12月工作计划/})).toBeVisible();
+  await expect(plans).toContainText('甲项目已确认事项');
+  await display.getByRole('button',{name:'2026年12月工作计划',exact:true}).click();
+  await expect(plans).toBeFocused();
+  await display.setViewportSize({width:390,height:844});
+  assert.ok(await display.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+  mkdirSync(artifacts,{recursive:true});
+  await display.screenshot({path:path.join(artifacts,'month-boundary-residential-390.png')});
+  await display.setViewportSize({width:1560,height:1050});
+  await page.evaluate(()=>App.view('presCom'));
+  await page.locator('[data-meeting-mode]').selectOption('monthly');
+  await expect(page.locator('[data-meeting-month]')).toHaveValue('2026-11');
+  await expect(page.locator('.meeting-plan-month')).toHaveText('计划月份 2026-12');
+  await expect(summary).toContainText('商业月内最新反馈');
+  await expect(summary).not.toContainText('商业月内旧反馈');
+  await expect(plans).toContainText('商业十二月协同编制事项');
+  await expect(plans).toContainText('协同稿 · 待确认');
+  await display.screenshot({path:path.join(artifacts,'month-boundary-commercial-1560.png')});
+  const draftRead=(line,ids=[pid])=>page.request.post(runtime.url+'/api/monthly-plans/meeting-drafts',
+    {headers:{Origin:runtime.url},data:{project_ids:ids,month:'2026-12',line}});
+  assert.deepEqual((await (await draftRead('工程')).json()).data,[]);
+  assert.equal((await draftRead(line,['not-in-scope'])).status(),403);
+  await admin.query("UPDATE public.profiles SET role='president' WHERE user_id=$1",[f.root]);
+  assert.equal((await draftRead(line)).status(),403);
+  await display.evaluate(()=>dispatchEvent(new Event('focus')));
+  await expect(display.locator('#meeting-screen')).toContainText('待确认计划已收起');
+  await expect(display.locator('#meeting-screen')).not.toContainText('商业十二月协同编制事项');
+  assert.deepEqual(f.errors,[]);assert.deepEqual(f.writes,[]);
+});
 test('two real windows follow selectors, pause safely, preserve rich drafts and display only explicitly selected saved arrangements',async t=>{
   const f=await fixture(t),{page,admin}=f;
   const reportsBefore=(await admin.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) AS snapshot FROM public.reports r')).rows[0].snapshot;
@@ -276,7 +334,7 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   const mode=page.getByLabel('会议模式');
   await expect(mode).toBeDisabled();await expect(mode.locator('option')).toHaveCount(1);await expect(mode).toHaveValue('monthly');
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
-  await expect(display.locator('#meeting-screen')).not.toContainText('甲项目已提交事项');
+  await expect(display.locator('[data-projection-section="monthly-plans"]')).not.toContainText('甲项目已提交事项');
   const followups=display.locator('[data-projection-section="followups"]');
   await expect(followups).toContainText('待处理事项清单');
   await expect(followups).toContainText('甲项目原协调事项');
@@ -296,7 +354,7 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   await expect(page.locator('.meeting-control')).toContainText('跟随中');
   await expect(display.locator('input,textarea,select:not(#meeting-profession),[contenteditable]')).toHaveCount(0);
   await expect(display.getByRole('combobox',{name:'投影专业'})).toBeEnabled();
-  await expect(display.locator('.rt-red strong,strong.rt-red')).toContainText('甲项目已确认事项');
+  await expect(display.locator('[data-projection-section="monthly-plans"]').locator('.rt-red strong,strong.rt-red')).toContainText('甲项目已确认事项');
   const group=page.locator('[data-project-group="示例住宅甲"]');
   await group.getByRole('button',{name:'新增工作安排',exact:true}).click();const draft=group.locator('.overview-meeting-draft');
   await draft.getByRole('combobox',{name:'工作安排提出领导'}).selectOption(f.leader);

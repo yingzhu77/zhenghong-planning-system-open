@@ -463,6 +463,12 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
 .plan-coord-row{align-items:flex-start;gap:10px;margin-bottom:12px}
 .plan-coord-row select{flex:none;width:210px}
 .plan-coord-row input[type="date"]{width:165px;flex:none}
+.coord-person-picker{display:grid;gap:4px;min-width:0}
+.plan-coord-row .coord-person-picker{width:min(210px,100%);flex:none}
+.plan-coord-row .coord-person-picker select,.coord-person-picker input[type="search"]{width:100%;min-width:0}
+.coord-person-picker small{font-size:12px;color:#52677d}
+.coord-person-picker small:empty{display:none}
+@media(max-width:750px){.planning-shell .plan-coord-row .coord-person-picker{width:100%}}
 .plan-form-actions{position:sticky;bottom:12px;z-index:30;display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;background:rgba(255,255,255,.96);border:1px solid #d8e3f0;border-radius:12px;padding:14px 18px;margin-top:18px;box-shadow:0 5px 24px #18365a12;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .plan-form-actions .btn.primary{min-width:136px;min-height:44px}
 .plan-action-buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}

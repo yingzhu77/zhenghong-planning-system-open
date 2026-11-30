@@ -4,7 +4,18 @@
   var sections={monthly:'月度会',all:'完整周报',nodes:'核心节点',plans:'当月计划',summaries:'月度完成情况',coord:'需要协调',followups:'待办反馈',media:'总图与附件'};
   function esc(value){return String(value==null?'':value).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
   function shiftMonth(month,amount){var parts=month.split('-').map(Number),index=parts[0]*12+parts[1]-1+amount;return String(Math.floor(index/12)).padStart(4,'0')+'-'+String(index%12+1).padStart(2,'0');}
-  function months(selection){var start=global.PlanningWindows.periodStart(selection.period).slice(0,7),summary=selection.section==='monthly'?(selection.summaryMonth || shiftMonth(start,-1)):start;return {summary:summary,plan:shiftMonth(summary,1)};}
+  function months(selection) {
+    var windows=global.PlanningWindows,start=windows.periodStart(selection.period);
+    var summary=selection.section==='monthly'
+      ?selection.summaryMonth || shiftMonth(windows.addDays(start,6).slice(0,7),-1)
+      :start.slice(0,7);
+    return {summary:summary,plan:shiftMonth(summary,1)};
+  }
+  function reportWeek(report){return global.PlanningWindows.periodStart(report.scope_week || report.period,report.submitted_at);}
+  function reportMonth(report){
+    var storedMonth=report.biz?.monthly_plan_month;
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(storedMonth || '')?storedMonth:reportWeek(report).slice(0,7);
+  }
   function monthLabel(month){return month.slice(0,4)+'年'+Number(month.slice(5))+'月';}
   function target(value){
     if(!value || typeof value!=='object' || !Array.isArray(value.projectIds) || !value.projectIds.length || value.projectIds.length>30
@@ -15,7 +26,7 @@
       || value.kind==='arrangement' && (value.projectIds.length!==1 || !/^[a-f0-9-]{36}$/i.test(value.taskId || ''))
       || value.section==='monthly' && value.summaryMonth!==undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(value.summaryMonth))throw new Error('投影选择无效，请重新选择。');
     return {kind:value.kind || 'report',type:value.type,projectIds:value.projectIds.slice(),period:value.period,line:value.line,section:value.section,
-      ...(value.section==='monthly'?{summaryMonth:value.summaryMonth || shiftMonth(global.PlanningWindows.periodStart(value.period).slice(0,7),-1)}:{}),
+      ...(value.section==='monthly'?{summaryMonth:months(value).summary}:{}),
       ...(value.kind==='arrangement'?{taskId:value.taskId}:{})};
   }
   async function request(url,body,signal){
@@ -31,6 +42,14 @@
       if(!Array.isArray(rows) || rows.some(function(row){return !row || row.month!==month || !Array.isArray(row.items);}))throw new Error('月度汇总返回范围不完整，请重新读取。');
       return {rows:rows};
     }catch(error){return {rows:[],error:error.message || '月度汇总读取失败，请重新读取。'};}
+  }
+  async function readMeetingDrafts(selection,planMonth,signal){
+    try{
+      var rows=await request('/api/monthly-plans/meeting-drafts',{project_ids:selection.projectIds,line:selection.line,month:planMonth},signal);
+      if(!Array.isArray(rows) || rows.some(function(row){return row?.plan_month!==planMonth+'-01' || !Array.isArray(row.items);}))
+        throw new Error('待确认计划返回范围不完整。');
+      return {rows:rows};
+    }catch(error){return {rows:[],error:error.message || '待确认计划读取失败。'};}
   }
   async function readHongfang(selection,signal){
     if(!selection.projectIds.includes('hf') || !['all','nodes','monthly'].includes(selection.section))return null;
@@ -52,30 +71,34 @@
           && plan.scope_project_ids.every(function(pid){return projectIds.includes(pid);}));
     });
   }
-  async function authorize(uid,selection,signal){
+  async function authorize(uid,selection,signal,operatorRequired){
     var data=await request('/api/auth/session',undefined,signal),user=data && data.session && data.session.user;
     if(!user || user.id!==uid || user.must_change_password)throw new Error('登录身份已变化，请从管理员窗口重新开启投影。');
     var profiles=await request('/api/db',{table:'profiles',operation:'select',columns:'user_id,name,role,status',filters:[{column:'user_id',value:uid}]},signal);
     if(!profiles[0] || profiles[0].status!=='approved' || !['ops','president','pzo'].includes(profiles[0].role))throw new Error('当前身份无权使用会议投影。');
+    var operator=profiles[0].role==='ops';
+    if(operatorRequired && !operator)throw new Error('管理员权限已变化，待确认计划已收起。');
     var found=await Promise.all(selection.projectIds.map(function(pid){return request('/api/db',{table:'projects',operation:'select',columns:'id,name,project_type,display_group,baseline_plan_enabled',filters:[{column:'id',value:pid}]},signal);}));
     var projects=found.map(function(rows){return rows[0];});
     if(projects.some(function(project){return !project || (project.project_type==='com'?'com':'res')!==selection.type;}))throw new Error('项目读取权限或类型已变化，请重新选择。');
-    return projects;
+    return {projects:projects,operator:operator};
   }
   async function read(uid,value,signal){
-    var selection=target(value),projects=await authorize(uid,selection,signal);
+    var selection=target(value),access=await authorize(uid,selection,signal),projects=access.projects;
     if(selection.kind==='arrangement'){
       var tasks=await request('/api/reporter-tasks/list',{project_id:projects[0].id,id:selection.taskId},signal),task=tasks.filter(function(row){return row.id===selection.taskId;})[0];
       if(!task || task.project_id!==projects[0].id || task.meeting_kind!=='requirement')throw new Error('该工作安排已不可读取，请核对保存结果。');
       global.ZHRichText.attach(task);await authorize(uid,selection,signal);
       return {target:selection,projects:projects,task:task,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
     }
-    var summaryRead=['monthly','all','summaries'].includes(selection.section)?readSummaries(months(selection).summary,signal):{rows:[]};
+    var selectedMonths=months(selection),monthly=selection.section==='monthly',week=global.PlanningWindows.periodStart(selection.period);
+    var summaryRead=['monthly','all','summaries'].includes(selection.section)?readSummaries(selectedMonths.summary,signal):{rows:[]};
+    var draftsRead=monthly && access.operator?readMeetingDrafts(selection,selectedMonths.plan,signal):{rows:[]};
     var hongfangRead=projects.some(function(project){return project.id==='hf' && project.baseline_plan_enabled!==false;})
       ?readHongfang(selection,signal):null;
     var bundles=await Promise.all(projects.map(async function(project){
       var values=await Promise.all([
-        select('reports',project.id,'id,project_id,period,line,author_id,author_name,submitted_at,updated_at,biz,coord_items,coord,change_text,dev_text,projection,impact,speed_items,effect_items,next_items,rich_text,report_scope_id,scope_project_ids',signal),
+        select('reports',project.id,'id,project_id,period,scope_week,line,author_id,author_name,submitted_at,updated_at,biz,coord_items,coord,change_text,dev_text,projection,impact,speed_items,effect_items,next_items,rich_text,report_scope_id,scope_project_ids',signal),
         project.baseline_plan_enabled===false?[]:select('milestones',project.id,'id,project_id,name,plan_date,forecast_date,is_key,discipline,biz_line,done,sort_order,rich_text'+(project.id==='hf'?',level,owner_name':''),signal),
         select('project_drawings',project.id,'id,project_id,kind,name,path,url',signal),
         request('/api/monthly-plans/list',{project_id:project.id},signal),
@@ -86,8 +109,9 @@
     }));
     var known=projects.map(function(project){return project.id;}),reports=bundles.flatMap(function(b){return b.reports;}).filter(function(report){
       return report.submitted_at && (selection.type==='res' || !selection.line || report.line===selection.line)
-        && global.PlanningWindows.samePeriod(report.period,selection.period,report.submitted_at)
-        && (!report.report_scope_id || (report.scope_project_ids || []).every(function(pid){return known.includes(pid);}));
+        && (reportWeek(report)===week || monthly && reportMonth(report)===selectedMonths.summary)
+        && (!report.report_scope_id || Array.isArray(report.scope_project_ids) && report.scope_project_ids.includes(report.project_id)
+          && report.scope_project_ids.every(function(pid){return known.includes(pid);}));
     });
     var plans=selectedPlans(bundles.flatMap(function(bundle){return bundle.plans;}),known);
     reports.forEach(function(report){global.ZHRichText.attach(report);});
@@ -95,14 +119,20 @@
       if(!global.MonthlyPlans)throw new Error('专业展示组件读取失败，请重新打开投影。');
       reports=global.MonthlyPlans.residentialReports(reports,selection.line,bundles.flatMap(function(bundle){return bundle.people;}),plans);
     }
+    var monthlyReports=monthly?reports.filter(function(report){return reportMonth(report)===selectedMonths.summary;}):[];
+    reports=reports.filter(function(report){return reportWeek(report)===week;});
     var attachments=[];
     await Promise.all(reports.filter(function(report){return report.biz && Array.isArray(report.biz.attachments) && report.biz.attachments.length;}).map(async function(report){
       var files=await request('/api/report-attachments/list',{project_id:report.project_id,period:report.period,line:report.line,...(report.report_scope_id?{report_scope_id:report.report_scope_id}:{})},signal);
       files.filter(function(file){return report.biz.attachments.includes(file.id);}).forEach(function(file){if(!attachments.some(function(old){return old.id===file.id;}))attachments.push(file);});
     }));
-    var summaries=await summaryRead,hongfangFeedback=await hongfangRead;
-    await authorize(uid,selection,signal);
-    return {target:selection,projects:projects,reports:reports,plans:plans,monthlySummaries:summaries.rows,monthlySummaryError:summaries.error || '',hongfangFeedback:hongfangFeedback,nodes:bundles.flatMap(function(b){return b.nodes;}),drawings:bundles.flatMap(function(b){return b.drawings;}),attachments:attachments,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
+    var summaries=await summaryRead,hongfangFeedback=await hongfangRead,drafts=await draftsRead;
+    var operatorRequired=drafts.rows.length>0;
+    await authorize(uid,selection,signal,operatorRequired);
+    return {target:selection,projects:projects,reports:reports,plans:plans,monthlyReports:monthlyReports,
+      monthlySummaries:summaries.rows,monthlySummaryError:summaries.error || '',meetingDrafts:drafts.rows,meetingDraftError:drafts.error || '',
+      canReadMeetingDrafts:monthly && access.operator,
+      operatorRequired:operatorRequired,hongfangFeedback:hongfangFeedback,nodes:bundles.flatMap(function(b){return b.nodes;}),drawings:bundles.flatMap(function(b){return b.drawings;}),attachments:attachments,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
   }
   function rich(row,key,fallback){return global.ZHRichText.field(row,key,fallback || '');}
   function projectName(model,pid){var project=model.projects.find(function(p){return p.id===pid;});return project?project.name:pid;}
@@ -179,6 +209,82 @@
   }
   function section(key,title,content,selection){return selection.section!=='all' && selection.section!==key?'':'<section class="meeting-section" data-projection-section="'+key+'"><h2>'+esc(title)+'</h2>'+content+'</section>';}
   function fileLink(id,name){return '<a href="/api/report-attachments/'+id+'" target="_blank" rel="noopener noreferrer">'+esc(name)+'</a>';}
+  function monthGroup(row,line){
+    return JSON.stringify([row.project_id,row.report_scope_id || '',line || row.line || '综合',row.owner_id || row.confirmed_by || row.author_id || '']);
+  }
+  function actualProject(model,record,item){
+    var ids=record.report_scope_id?record.scope_project_ids:[record.project_id];
+    if(item.project_id && !ids.includes(item.project_id))return '';
+    return item.project_id?projectName(model,item.project_id):record.report_scope_id?ids.map(function(id){return projectName(model,id);}).join('、'):projectName(model,record.project_id);
+  }
+  function monthPlanTables(model,plans,label,draft,asSummary){
+    return plans.map(function(plan){
+      var groups=new Map();
+      (plan.items || []).forEach(function(item,index){
+        var project=actualProject(model,plan,item);
+        if(!project || !String(item.name || '').trim())return;
+        var actualId=item.project_id || '';
+        if(!groups.has(actualId))groups.set(actualId,{project:project,rows:[],items:[]});
+        var group=groups.get(actualId),format=function(key){return draft?rich(item,key):rich(plan,'items.'+index+'.'+key,item[key]);};
+        group.items.push(item);
+        group.rows.push([format('mod'),format('name'),esc(item.due || '未设置'),asSummary?'暂无已提交周报反馈':
+          '<span class="muted">'+(draft?'待确认':'已确认')+'</span>']);
+      });
+      return Array.from(groups.values(),function(group){
+        var owner=plan.owner_name || plan.confirmed_name || '未记录提报人';
+        var caption=esc(group.project)+'<small>'+esc([owner,plan.line || '综合',label].join(' · '))+'</small>';
+        return table(['模块','事项','完成时间',asSummary?'月内进展':'计划状态'],group.rows,caption,group.items);
+      }).join('');
+    }).join('');
+  }
+  function monthReportTables(model,summaries,plans,summaryMonth){
+    var groups=new Map(),covered=new Set(summaries.filter(function(row){return row.items.length;}).map(function(row){return monthGroup(row);}));
+    var byId=new Map(plans.map(function(plan){return [plan.id,plan];}));
+    var reports=(model.monthlyReports || (model.reports || []).filter(function(report){return reportMonth(report)===summaryMonth;})).slice();
+    reports.sort(function(a,b){return reportWeek(b).localeCompare(reportWeek(a)) || Date.parse(b.updated_at || b.submitted_at)-Date.parse(a.updated_at || a.submitted_at)
+      || String(b.id || '').localeCompare(String(a.id || ''),undefined,{numeric:true});});
+    reports.forEach(function(report){
+      var biz=report.biz || {};
+      var items=Array.isArray(biz.items)?biz.items.filter(function(item){return item && String(item.name || '').trim();}):[];
+      if(!items.length && report.change_text)items=[{name:report.change_text,prog:report.dev_text,legacy:true}];
+      items.forEach(function(item,index){
+        var refs=biz.monthly_plan_ids || [],linkedId=item.monthly_plan_id || biz.monthly_plan_id;
+        var linked=linkedId && (linkedId===biz.monthly_plan_id || Array.isArray(refs) && refs.includes(linkedId)) && byId.get(linkedId);
+        var linkedHere=linked && linked.project_id===report.project_id && (linked.report_scope_id || '')===(report.report_scope_id || '');
+        var line=(linkedHere?linked.line:'') || item.discipline || report.line || '综合',project=actualProject(model,report,item);
+        var key=monthGroup(report,line);
+        if(!project || covered.has(key))return;
+        if(!groups.has(key))groups.set(key,{line:line,owner:report.author_name || '未记录提报人',items:new Map()});
+        var group=groups.get(key),identity=JSON.stringify([item.project_id || report.project_id,linkedId || '',
+          item.source_id || 'report:'+report.id+':'+index]);
+        var existing=group.items.get(identity),hasFeedback=String(item.prog || item.blocker || '').trim();
+        if(existing && (existing.hasFeedback || !hasFeedback))return;
+        group.items.set(identity,{project:project,item:item,hasFeedback:hasFeedback,week:reportWeek(report),
+          name:item.legacy?rich(report,'change_text'):rich(item,'name'),progress:item.legacy?rich(report,'dev_text','未反馈'):rich(item,'prog','未反馈')});
+      });
+    });
+    var tables=Array.from(groups,function(entry){
+      var details=entry[1],byProject=new Map();
+      details.items.forEach(function(row){
+        var item=row.item,actualId=item.project_id || '';
+        if(!byProject.has(actualId))byProject.set(actualId,{project:row.project,rows:[],items:[]});
+        var group=byProject.get(actualId);
+        group.items.push({mod:item.mod,name:item.name,due:item.due,progress:item.prog,blocker:item.blocker});
+        group.rows.push([rich(item,'mod'),row.name,esc(item.due || '未设置'),row.progress
+          +(item.blocker?'<p>卡点：'+rich(item,'blocker')+'</p>':'')
+          +(row.week?'<small>报告周 '+esc(row.week)+' 起</small>':'')]);
+      });
+      return Array.from(byProject.values(),function(group){
+        var caption=esc(group.project)+'<small>'+esc([details.owner,details.line,'月内已提交周报'].join(' · '))+'</small>';
+        return table(['模块','事项','完成时间','最近周报反馈'],group.rows,caption,group.items);
+      }).join('');
+    }).join('');
+    return tables+monthPlanTables(model,plans.filter(function(plan){
+      var key=monthGroup(plan);
+      return plan.plan_month?.slice(0,7)===summaryMonth && (!model.target.line || plan.line===model.target.line)
+        && !covered.has(key) && !groups.has(key);
+    }),'本月已确认事项',false,true);
+  }
   function html(model){
     var selection=model.target,groupNames=[...new Set(model.projects.map(function(project){return String(project.display_group || '').trim();}))];
     var title=selection.kind!=='arrangement' && groupNames.length===1 && groupNames[0]?groupNames[0]:model.projects.map(function(project){return project.name;}).join('、');
@@ -262,27 +368,34 @@
         +(/\.(?:png|jpe?g|gif|webp|avif)(?:[?#]|$)/i.test(url)?'<img src="'+esc(url)+'" alt="'+esc(d.name || '项目总图')+'">':'<a target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">打开总图资料</a>')+'</figure>';
     }).join('')+model.attachments.map(function(file){if(!/^[a-f0-9-]{36}$/i.test(file.id))return '';return '<figure><figcaption>'+fileLink(file.id,file.name || '报告附件')+'</figcaption>'+(file.inline && /^image\//.test(file.mime || '')?'<img src="/api/report-attachments/'+file.id+'" alt="'+esc(file.name)+'" loading="lazy">':'')+'</figure>';}).join('');
     var summaryContent=model.monthlySummaryError?'<p class="meeting-data-issue" role="alert">月度汇总读取失败：'+esc(model.monthlySummaryError)+'</p>'
-      : global.MonthlySummaries?global.MonthlySummaries.html(model.monthlySummaries || [],{projectIds:selection.projectIds,projects:model.projects,month:selectedMonths.summary,line:selection.line,projection:true,referenceDate:selectedMonths.plan+'-01'})
+      : monthly && !summaryRows.length?'':global.MonthlySummaries?global.MonthlySummaries.html(model.monthlySummaries || [],{projectIds:selection.projectIds,projects:model.projects,month:selectedMonths.summary,line:selection.line,projection:true,referenceDate:selectedMonths.plan+'-01'})
       : (model.monthlySummaries || []).length?'<p class="meeting-data-issue" role="alert">月度汇总组件读取失败，请重新打开投影。</p>':'';
     var followupTable=followups.length || !legacy.length?table(['项目／承办人','类别','提出人／来源','事项','完成时间','反馈'],followups,null,null,'meeting-followup-table'):'';
     if(monthly){
-      var planIds=new Set(),confirmed=selectedPlans(model.plans || [],selection.projectIds).filter(function(plan){if(plan.id && planIds.has(plan.id))return false;if(plan.id)planIds.add(plan.id);return String(plan.plan_month || '').slice(0,7)===selectedMonths.plan && (!selection.line || plan.line===selection.line);}),monthlyPlans=[];
-      confirmed.forEach(function(plan){
-        var names=plan.report_scope_id?plan.scope_project_ids.map(function(pid){return projectName(model,pid);}).join('、'):projectName(model,plan.project_id);
-        var items=Array.isArray(plan.items)?plan.items:[],groups=[];
-        items.forEach(function(item,index){
-          var source=esc(item.project_id?projectName(model,item.project_id):names)+'<small>'+esc(plan.owner_name || plan.confirmed_name || '未记录提报人')+' · '+esc(plan.line || '综合')+' · 已确认</small>',group=groups[groups.length-1];
-          var projectId=item.project_id || (plan.report_scope_id?'':plan.project_id);
-          if(!group || group.source!==source || group.projectId!==projectId){group={source:source,projectId:projectId,rows:[],items:[]};groups.push(group);}
-          group.items.push({mod:item.mod,name:item.name,due:item.due,progress:item.prog});
-          group.rows.push([rich(plan,'items.'+index+'.mod',item.mod),rich(plan,'items.'+index+'.name',item.name),esc(item.due || '未设置'),(item.prog?rich(plan,'items.'+index+'.prog'):'<span title="尚未填报进展" aria-label="尚未填报进展">—</span>')+(global.MonthlySummaries?global.MonthlySummaries.attentionHtml(item,{referenceDate:selectedMonths.plan+'-01'}):'')]);
-        });
-        groups.forEach(function(group){monthlyPlans.push(table(['模块','事项','完成时间','进展'],group.rows,group.source,group.items));});
+      var scopedPlans=selectedPlans(model.plans,selection.projectIds),planIds=new Set();
+      scopedPlans=scopedPlans.filter(function(plan){
+        if(planIds.has(plan.id))return false;
+        planIds.add(plan.id);return true;
       });
+      var shownPlans=scopedPlans.filter(function(plan){return !selection.line || plan.line===selection.line;});
+      var confirmed=shownPlans.filter(function(plan){return plan.plan_month?.slice(0,7)===selectedMonths.plan;});
+      var confirmedGroups=new Set(confirmed.map(function(plan){return monthGroup(plan);}));
+      var drafts=selectedPlans(model.meetingDrafts,selection.projectIds).filter(function(row){
+        return row.plan_month?.slice(0,7)===selectedMonths.plan && (!selection.line || row.line===selection.line) && !confirmedGroups.has(monthGroup(row));
+      });
+      var monthReport=monthReportTables(model,summaryRows,scopedPlans,selectedMonths.summary);
+      var monthlyPlans=monthPlanTables(model,confirmed,'已确认月计划',false,false)+monthPlanTables(model,drafts,'协同稿 · 待确认',true,false);
+      var draftError=model.meetingDraftError?'<p class="meeting-data-issue" role="alert">待确认计划读取失败：'+esc(model.meetingDraftError)+'</p>':'';
+      var emptyPlan='所选项目和专业暂无已确认月计划'+(model.canReadMeetingDrafts && !draftError?'或已保存的协同稿。':'。');
       var currentFollowups=selection.type==='res' && followups.length
         ?'<section class="meeting-section" data-projection-section="followups"><h2>待处理事项清单</h2><p class="muted">报告周期：'+esc(selection.period)+'</p>'+followupTable+'</section>':'';
-      return head+'<div class="meeting-month-stack">'+(hongfang?'<section class="meeting-section" data-projection-section="monthly-nodes"><h2>一、项目全景计划滚动节点计划</h2>'+hongfang+'</section>':'')
-        +'<section class="meeting-section" data-projection-section="monthly-summary"><h2>'+esc(monthLabel(selectedMonths.summary))+'工作总结</h2>'+summaryContent+'</section><section class="meeting-section" data-projection-section="monthly-plans"><h2>'+esc(monthLabel(selectedMonths.plan))+'工作计划</h2>'+(monthlyPlans.join('') || '<p class="meeting-empty">所选月份和专业暂无已确认月计划。</p>')+'</section>'+currentFollowups+'</div>';
+      return head+'<nav class="meeting-month-nav" aria-label="月度会议内容"><button type="button" data-meeting-jump="monthly-summary">'+esc(monthLabel(selectedMonths.summary))+'工作汇报</button>'
+        +'<button type="button" data-meeting-jump="monthly-plans">'+esc(monthLabel(selectedMonths.plan))+'工作计划</button></nav>'
+        +'<div class="meeting-month-stack">'+(hongfang?'<section class="meeting-section" data-projection-section="monthly-nodes"><h2>一、项目全景计划滚动节点计划</h2>'+hongfang+'</section>':'')
+        +'<section class="meeting-section" data-projection-section="monthly-summary"><h2>'+esc(monthLabel(selectedMonths.summary))+'工作总结 · 事项汇报</h2>'
+        +(summaryContent+monthReport || '<p class="meeting-empty">所选月份和专业暂无月度汇总、已提交周报或已确认事项。</p>')+'</section>'
+        +'<section class="meeting-section" data-projection-section="monthly-plans"><h2>'+esc(monthLabel(selectedMonths.plan))+'工作计划</h2>'+draftError
+        +(monthlyPlans || '<p class="meeting-empty">'+esc(emptyPlan)+'</p>')+'</section>'+currentFollowups+'</div>';
     }
     var hasSummaries=model.monthlySummaryError || summaryRows.length;
     var body=(baselineProjects.length && (nodes.length || hongfang || selection.section!=='all')?section('nodes','一、项目全景计划滚动节点计划',(nodes.length || !hongfang?table(['实际项目／专业','节点','原计划完成日','预计完成日'],nodes):'')+hongfang,selection):'')
@@ -293,5 +406,5 @@
       +(media || selection.section!=='all'?section('media','项目总图与附件',media || '<p class="meeting-empty">所选范围暂无总图或报告附件。</p>',selection):'');
     return head+(issues.length?'<p class="meeting-data-issue" role="alert">'+esc(issues[0])+'</p>':'')+(body || '<p class="meeting-empty">所选范围暂无可展示内容。</p>');
   }
-  global.MeetingView={sections:sections,target:target,authorize:authorize,read:read,html:html,esc:esc};
+  global.MeetingView={sections:sections,target:target,months:months,authorize:authorize,read:read,html:html,esc:esc};
 })(window);

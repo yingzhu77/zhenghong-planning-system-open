@@ -606,7 +606,16 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   const draftCoordination = editor.locator('[data-weekly-coordination]');
   const firstRecipient = draftCoordination.locator('#wc_who_0');
   await expect(firstRecipient).toBeEnabled();
-  await firstRecipient.selectOption(receiver);
+  const search=draftCoordination.getByRole('searchbox',{name:'搜索协调对象姓名'}).first();
+  const recipientName=(await firstRecipient.locator('option[value="'+receiver+'"]').getAttribute('data-person-name')).trim();
+  await search.fill('没有匹配的匿名姓名');
+  await expect(draftCoordination.getByRole('status').filter({hasText:'未找到匹配姓名'})).toBeVisible();
+  await expect(firstRecipient.locator('option[value="'+receiver+'"]')).toHaveCount(0);
+  await search.fill(recipientName);
+  await search.press('Enter');
+  await expect(firstRecipient).toHaveValue(receiver);
+  await search.fill('');
+  await expect(firstRecipient).toHaveValue(receiver);
   const coordinationEditor = draftCoordination.locator('.ql-editor').first();
   await coordinationEditor.fill(outgoing);
   await coordinationEditor.press('Control+A');
@@ -1070,6 +1079,17 @@ test('合并住宅分期按原归属或唯一项目名称回读，无法识别�
   });
   assert.equal(configured.status(),200,JSON.stringify((await configured.json()).error));
   await openWorkspace(reporter,scope.project_id);
+  const coord=reporter.locator('[data-weekly-coordination]');
+  const project=coord.locator('#wc_project_0');
+  const peopleSearch=coord.getByRole('searchbox',{name:'搜索协调对象姓名'}).first();
+  await expect(peopleSearch).toBeDisabled();
+  await project.selectOption('zhx2');
+  await expect(peopleSearch).toBeEnabled();
+  await peopleSearch.fill('无结果人员');
+  await expect(coord.getByText('未找到匹配姓名',{exact:true})).toBeVisible();
+  await project.selectOption('');
+  await expect(peopleSearch).toBeDisabled();
+  await expect(peopleSearch).toHaveValue('');
   const table=reporter.locator('[data-collaboration-table]');
   await expect(table.locator('td[data-label="项目"]')).toHaveText([
     '匿名新城二期','匿名新城三期',/分期待核对/

@@ -108,6 +108,35 @@ export async function listMonthlyPlans(pool, user, request = {}) {
   });
 }
 
+export function listMonthlyMeetingDrafts(pool, user, request = {}) {
+  input(request, ['project_ids', 'line', 'month']);
+  const target = month(request.month);
+  const ids = request.project_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 30 || new Set(ids).size !== ids.length)
+    throw new HttpError(400, '请选择有效的投影项目范围', 'invalid_monthly_plan');
+  for (const id of ids) text(id, '项目', 200, true);
+  const line = text(request.line ?? '', '专业或模块', 200);
+  return withIdentity(pool, user.id, async client => {
+    const { allowed } = (await client.query('SELECT app_private.weekly_collaboration_operator() AS allowed')).rows[0];
+    if (!allowed || !await scopeHasAllProjects(client, ids))
+      throw new HttpError(403, '仅管理员可以查看所选项目的协同待确认计划', 'monthly_plan_forbidden');
+    return (await client.query(`
+      SELECT d.id, d.project_id, d.line, d.plan_month::text, d.owner_id, p.name AS owner_name,
+        d.report_scope_id, s.project_ids AS scope_project_ids, d.items
+      FROM app_private.collaboration_monthly_drafts d
+      LEFT JOIN app_private.report_scopes s ON s.id=d.report_scope_id AND s.anchor_project_id=d.project_id
+      LEFT JOIN public.profiles p ON p.user_id=d.owner_id
+      WHERE d.plan_month=$1 AND d.project_id=ANY($2::text[]) AND ($3='' OR d.line=$3)
+        AND d.confirmed_id IS NULL AND jsonb_array_length(d.items)>0
+        AND (d.report_scope_id IS NULL OR (d.project_id=ANY(s.project_ids) AND s.project_ids <@ $2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM public.monthly_plans m WHERE m.plan_month=d.plan_month
+          AND m.project_id=d.project_id AND m.line=d.line AND m.confirmed_by=d.owner_id
+          AND m.report_scope_id IS NOT DISTINCT FROM d.report_scope_id)
+      ORDER BY d.project_id, d.line, d.owner_id, d.id
+    `, [target, ids, line])).rows;
+  }, { repeatableReadOnly: true });
+}
+
 export async function getMonthlyPlan(pool, user, request) {
   input(request, ['project_id', 'line', 'month', 'report_scope_id', 'owner_id']);
   text(request.project_id, '项目', 200, true); month(request.month);
