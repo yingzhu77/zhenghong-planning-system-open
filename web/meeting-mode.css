@@ -33,7 +33,7 @@
   .meeting-month-plan-table col:nth-child(2){width:60%}
   .meeting-month-plan-table col:nth-child(3){width:25%}
 }
-.meeting-month-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}.meeting-month-stack>.meeting-section{min-width:0;margin:0}.meeting-month-stack h2{padding-bottom:10px;border-bottom:1px solid #dce6f1}
+.meeting-month-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}.meeting-month-group{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}.meeting-month-stack>.meeting-section,.meeting-month-group>.meeting-section{min-width:0;margin:0}.meeting-month-stack h2{padding-bottom:10px;border-bottom:1px solid #dce6f1}
 .meeting-plan-month{color:#415b76;font-size:13px;white-space:nowrap}
 .meeting-month-nav{position:sticky;top:0;z-index:2;display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin:2px 0 14px;padding:4px 0 8px;background:#edf2f8}
 .meeting-month-nav button{min-height:40px;padding:5px 14px;border:1px solid #bacfe8;border-radius:6px;background:#fff;color:#174f88;font:inherit;font-size:.72em;cursor:pointer}

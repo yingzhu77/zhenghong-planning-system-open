@@ -278,12 +278,18 @@ test('第49周住宅和商业月度会展示11月汇报与12月计划，协同�
   await admin.query(`INSERT INTO public.reports(project_id,period,author_id,author_name,line,submitted_at,biz,coord_items,dev_text)
     VALUES ($1,'2026-11-09',$2,'示例商业提报人',$3,'2026-11-09 01:00+00',$4::jsonb,'[]',''),
            ($1,'2026-11-16',$2,'示例商业提报人',$3,'2026-11-16 01:00+00',$5::jsonb,$6::jsonb,'月内风险说明'),
-           ($1,'2026-12-07',$2,'示例商业提报人',$3,'2026-12-07 01:00+00','{}','[{"what":"其他月份不应出现的协调事项"}]','')`,
+           ($1,'2026-12-07',$2,'示例商业提报人',$3,'2026-12-07 01:00+00',$7::jsonb,$8::jsonb,'计划月风险说明')`,
     [pid,owner,line,JSON.stringify({items:[{source_id:'same',mod:line,name:'商场机电月内跟进',prog:'商业月内旧反馈'}]}),
       JSON.stringify({items:[{source_id:'same',mod:line,name:'商场机电月内跟进',prog:'商业月内最新反馈'}],
         handover:[{to:'示例接收人',what:'商业月内工作面移交'}],
-        followups:[{project_id:pid,source_key:'saved-task',source_type:'meeting',what:'商业月内待办反馈',progress:'已联络',status:'in_progress'}]}),
-      JSON.stringify([{who:'示例协调人',what:'商业月内需协调事项',by:'2026-11-24'},{project_id:'meeting-a',what:'非本项目协调事项'}])]);
+        followups:[
+          {project_id:pid,source_key:'saved-task',source_type:'meeting',what:'商业月内待办反馈',due:'2026-11-10',progress:'已联络',status:'in_progress'},
+          {project_id:pid,source_key:'moved-task',what:'跨期待办事项',due:'2026-11-30',progress:'延期前旧反馈'},
+          {project_id:pid,source_key:'undated-task',what:'未标日期的待办',due:'2026-11-31'}
+        ]}),
+      JSON.stringify([{who:'示例协调人',what:'商业月内需协调事项',by:'2026-11-24'},{who:'示例协调人',what:'应在计划月展示的协调',by:'2026-12-15'},{project_id:'meeting-a',what:'非本项目协调事项'}]),
+      JSON.stringify({followups:[{project_id:pid,source_key:'moved-task',what:'跨期待办事项',due:'2026-11-30',effective_due:'2026-12-20',progress:'延期后最新反馈'}]}),
+      JSON.stringify([{what:'计划月周报的无日期协调'},{what:'其他月份不应出现的协调事项',by:'2027-01-07'}])]);
   await confirmMonthlyPlan(runtime.pool,{id:owner},{project_id:'meeting-a',line:'工程',month:november.slice(0,7),
     items:[{source_id:'nov_res_confirmed',mod:'工程',name:'住宅仅确认的十一月事项',due:'2026-11-30'}]});
   await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES ($1,$2,'pm')",[owner,pid]);
@@ -320,16 +326,27 @@ test('第49周住宅和商业月度会展示11月汇报与12月计划，协同�
   await expect(plans).toContainText('协同稿');
   await expect(plans.locator('th')).toHaveText(['模块','事项','完成时间']);
   await expect(plans).not.toContainText(/计划状态|待确认/);
-  const coord=display.locator('[data-projection-section="coord"]'),other=display.locator('[data-projection-section="other"]');
+  const summaryGroup=display.locator('[data-meeting-month="2026-11"]'),planGroup=display.locator('[data-meeting-month="2026-12"]');
+  const coord=summaryGroup.locator('[data-projection-section="coord"]'),other=summaryGroup.locator('[data-projection-section="other"]');
+  await expect(display.locator('.meeting-month-stack > [data-meeting-month]')).toHaveCount(2);
+  assert.deepEqual(await display.locator('.meeting-month-group > [data-projection-section]').evaluateAll(nodes=>nodes.map(node=>node.dataset.projectionSection)),
+    ['monthly-summary','coord','followups','other','monthly-plans','coord','followups','other']);
   await expect(coord).toContainText('商业月内需协调事项');
-  await expect(coord).not.toContainText(/其他月份不应出现|非本项目协调事项/);
+  await expect(coord).not.toContainText('应在计划月展示的协调');
+  await expect(planGroup.locator('[data-projection-section="coord"]')).toContainText('应在计划月展示的协调');
+  await expect(planGroup).toContainText('计划月周报的无日期协调');
+  await expect(display.locator('#meeting-screen')).not.toContainText(/其他月份不应出现|非本项目协调事项|延期前旧反馈/);
   await expect(other).toContainText('商业月内工作面移交');
   await expect(other.getByText('月内风险说明',{exact:false})).toBeVisible();
-  await expect(display.locator('[data-projection-section="followups"]')).toContainText('商业月内待办反馈');
-  await display.getByRole('button',{name:'需要协调事项',exact:true}).click();
-  await expect(coord).toBeFocused();
-  await display.getByRole('button',{name:'其他事项',exact:true}).click();
-  await expect(other).toBeFocused();
+  await expect(planGroup.locator('[data-projection-section="other"]')).toContainText('计划月风险说明');
+  await expect(summaryGroup).not.toContainText('计划月风险说明');
+  await expect(summaryGroup.locator('[data-projection-section="followups"]')).toContainText('商业月内待办反馈');
+  await expect(summaryGroup).toContainText('未标日期的待办');
+  await expect(summaryGroup).not.toContainText('跨期待办事项');
+  await expect(planGroup.locator('[data-projection-section="followups"]')).toContainText('执行期限 2026-12-20');
+  await expect(planGroup).toContainText('延期后最新反馈');
+  await display.getByRole('button',{name:'2026年12月工作计划',exact:true}).click();
+  await expect(plans).toBeFocused();
   await display.getByRole('button',{name:'2026年11月工作汇报',exact:true}).click();
   await display.screenshot({path:path.join(artifacts,'month-boundary-commercial-1560.png')});
   await page.locator('[data-meeting-toggle]').click();
