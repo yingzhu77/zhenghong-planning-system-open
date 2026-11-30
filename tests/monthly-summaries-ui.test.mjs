@@ -66,7 +66,7 @@ test('actual Edge monthly summary gives narrative columns more space and aligns 
  const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.setContent('<!doctype html><html lang="zh-CN"><style>'+css+'</style><body class="meeting-display"><main><section class="meeting-section"><h2>本月计划完成情况（月度汇总）</h2>'+html+'</section></main></body></html>');
  const table=page.locator('.monthly-summary-table'),row=table.locator('tbody tr').first(),artifacts=path.resolve('.local/admin-batch-withdrawal-20261102');await mkdir(artifacts,{recursive:true});
- for(const width of [1920,1440,390]){
+ for(const width of [1920,1440,701,700,390]){
   await page.setViewportSize({width,height:width===390?844:1080});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   await expect(table.locator('td[rowspan="2"]')).toHaveText('东区');
   await expect(table.locator('[data-summary-source-id="another-east"]')).toContainText('室外管网通水复核');
@@ -74,7 +74,25 @@ test('actual Edge monthly summary gives narrative columns more space and aligns 
   const positions=await numbers.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().left));assert.ok(Math.max(...positions)-Math.min(...positions)<1);
   assert.equal((await body.innerText()).replace(/\s/g,''),name.replace(/\s/g,''));assert.equal((await row.locator('td[data-label="月度完成情况"]').innerText()).replace(/\s/g,''),progress.replace(/\s/g,''));
   const dimensions=await table.locator('th').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));
-  if(width>700){assert.ok(dimensions[1]+dimensions[3]>dimensions[0]+dimensions[2]);assert.equal(await row.locator('td').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).textAlign==='left'&&getComputedStyle(node).verticalAlign==='top')),true);}
+  const module=table.locator('td[rowspan="2"]');
+  if(width>700){
+    assert.ok(dimensions[1]+dimensions[3]>dimensions[0]+dimensions[2]);
+    await expect(module).toHaveCSS('vertical-align','middle');
+    await expect(module.locator('.monthly-summary-narrative')).toHaveCSS('text-align','center');
+    const verticalOffset=await module.evaluate(cell=>{
+      const bounds=cell.getBoundingClientRect();
+      const content=cell.firstElementChild.getBoundingClientRect();
+      return Math.abs((bounds.top+bounds.bottom-content.top-content.bottom)/2);
+    });
+    assert.ok(verticalOffset<=1,`module label centered across both rows at ${width}px`);
+    for(const cell of await row.locator('td:not([rowspan])').all()){
+      await expect(cell).toHaveCSS('text-align','left');
+      await expect(cell).toHaveCSS('vertical-align','top');
+    }
+  }else{
+    await expect(module).toHaveCSS('display','block');
+    await expect(module.locator('.monthly-summary-narrative')).toHaveCSS('text-align','left');
+  }
   await page.screenshot({path:path.join(artifacts,'summary-readable-'+width+'.png'),fullPage:true});
  }
  await page.setViewportSize({width:1920,height:1080});const initial=await table.locator('th').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));
@@ -144,7 +162,13 @@ test('actual Edge monthly meeting stacks full-width tables and fits dates at des
  const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());const page=await browser.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));await page.setContent('<!doctype html><html lang="zh-CN"><style>'+css+'</style><body class="meeting-display"><main>'+f.MeetingView.html(model)+'</main></body></html>');
  const artifacts=path.resolve('.local/admin-ui-20261106');await mkdir(artifacts,{recursive:true});
  for(const width of [1920,1440,1200,900,390]){
-  await page.setViewportSize({width,height:width===390?844:1080});const panes=await page.locator('.meeting-month-stack>.meeting-section').evaluateAll(nodes=>nodes.map(node=>({x:node.offsetLeft,y:node.offsetTop,width:node.getBoundingClientRect().width})));
+  await page.setViewportSize({width,height:width===390?844:1080});
+  const monthPanes=page.locator('.meeting-month-stack > .meeting-month-group');
+  await expect(monthPanes).toHaveCount(2);
+  const panes=await monthPanes.evaluateAll(nodes=>nodes.map(node=>{
+    const {x,y,width}=node.getBoundingClientRect();
+    return {x,y,width};
+  }));
   assert.equal(panes[0].x,panes[1].x);assert.equal(panes[0].width,panes[1].width);assert.ok(panes[1].y>panes[0].y);assert.ok(panes[0].width>width*.9);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   if(width>700){assert.equal(await page.locator('td[data-label="完成时间"]').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1)),true,'date text fits at '+width);}

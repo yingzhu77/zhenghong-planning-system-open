@@ -28,6 +28,8 @@
   .meeting-followup-table th:nth-child(6){width:19%}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td){vertical-align:middle}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td[data-label="模块"],td[data-label="完成时间"]){text-align:center}
+  .meeting-display .monthly-summary-table td[data-label="模块"][rowspan]{vertical-align:middle;text-align:center}
+  .meeting-display .monthly-summary-table td[data-label="模块"][rowspan] .monthly-summary-narrative{text-align:inherit}
 }
 @media(min-width:701px) and (max-width:900px){
   .meeting-month-plan-table col:nth-child(2){width:60%}
