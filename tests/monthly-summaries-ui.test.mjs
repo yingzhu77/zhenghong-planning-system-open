@@ -121,7 +121,7 @@ test('monthly meeting selects adjacent real months and reads complete confirmed 
  assert.match(html,/2026年10月工作总结/);assert.match(html,/2026年11月工作计划/);assert.match(html,/<strong>完整的十一月已确认计划<\/strong>/);
  assert.match(html,/data-label="模块" rowspan="2">材料<\/td>/);assert.match(html,/另一项十一月计划/);
  assert.equal((html.match(/<strong>完整的十一月已确认计划<\/strong>/g)||[]).length,1);assert.doesNotMatch(html,/不显示其他专业|不显示十二月计划|不显示部分授权范围|周报只含部分事项|读取于|基准节点/);assert.equal(JSON.stringify(model),before);
- const scoped={...plan,id:'scoped',report_scope_id:'merged-scope',scope_project_ids:['project-a','project-b'],items:[{project_id:'project-b',mod:'一期',name:'子项目乙的已确认事项',due:'2026-11-28'}]};const merged=f.MeetingView.html({...model,target:{...model.target,projectIds:['project-a','project-b']},projects:[...model.projects,{id:'project-b',name:'匿名二期'}],plans:[scoped]});assert.match(merged,/<caption>匿名二期<small>匿名提报人 · 设计部 · 已确认月计划<\/small>/);assert.match(merged,/子项目乙的已确认事项/);
+ const scoped={...plan,id:'scoped',report_scope_id:'merged-scope',scope_project_ids:['project-a','project-b'],items:[{project_id:'project-b',mod:'一期',name:'子项目乙的已确认事项',due:'2026-11-28'}]};const merged=f.MeetingView.html({...model,target:{...model.target,projectIds:['project-a','project-b']},projects:[...model.projects,{id:'project-b',name:'匿名二期'}],plans:[scoped]});assert.match(merged,/<caption>匿名二期<small>匿名提报人 · 设计部 · 月计划<\/small>/);assert.match(merged,/子项目乙的已确认事项/);
  const historical=f.MeetingView.html({...model,target:f.MeetingView.target({...selection,period:'2026-10-26',section:'all'}),reports:[]});assert.doesNotMatch(historical,/完整的十一月已确认计划/);
  await f.MeetingView.read('anonymous-admin',{...selection,summaryMonth:'2026-09'});assert.ok(requests.some(request=>request.url==='/api/monthly-summaries?month=2026-09'));
 });
@@ -151,7 +151,11 @@ test('actual Edge monthly meeting stacks full-width tables and fits dates at des
   await page.screenshot({path:path.join(artifacts,'monthly-meeting-'+width+'.png'),fullPage:true});
  }
  await expect(page.locator('.meeting-attention')).toHaveCount(1);await expect(page.locator('[data-projection-section="monthly-plans"]')).toContainText(module);assert.equal(JSON.stringify(model),before);
- await page.setViewportSize({width:1440,height:1080});const table=page.locator('[data-projection-section="monthly-plans"] table'),dimensions=await table.locator('th').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));assert.ok(dimensions[0]>dimensions[1],'a long module gets more room than its short item');assert.ok(dimensions[3]<dimensions[0],'empty progress releases room to source content');
+ await page.setViewportSize({width:1440,height:1080});const table=page.locator('[data-projection-section="monthly-plans"] table');
+ await expect(table.locator('th')).toHaveText(['模块','事项','完成时间']);
+ const dimensions=await table.locator('th').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));
+ const total=dimensions.reduce((sum,width)=>sum+width,0);
+ for(const [index,share] of [.15,.65,.20].entries())assert.ok(Math.abs(dimensions[index]/total-share)<.02);
  await page.locator('body').evaluate(node=>node.style.setProperty('--meeting-font','30px'));assert.equal(await page.locator('td[data-label="完成时间"]').evaluateAll(nodes=>nodes.every(node=>node.scrollWidth<=node.clientWidth+1)),true,'larger projected text still fits dates');assert.deepEqual(errors,[]);
  const base=[{mod:module,name:'施工',due:'2026-11-30',progress:''}],placeholder=[{...base[0],progress:'本周未提交'}];assert.deepEqual(Array.from(f.MonthlySummaries.columnWidths(base)),Array.from(f.MonthlySummaries.columnWidths(placeholder)));assert.equal(f.MonthlySummaries.columnWidths(base,{sequence:true,source:true}).length,6);
 });

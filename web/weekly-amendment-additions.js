@@ -52,7 +52,7 @@
           person.add(option);
         });
         person.disabled=!people.length;
-        field.querySelector('.coord-person-picker input').disabled=!people.length;
+        field.querySelector('.coord-person-search-button').disabled=!people.length;
       }).catch(error=>{if(rows.has(id)){person.replaceChildren(new Option('读取失败，请移除后重新添加',''));feedback(error.message);}});
       notify();
     }

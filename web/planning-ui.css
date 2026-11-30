@@ -463,12 +463,23 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
 .plan-coord-row{align-items:flex-start;gap:10px;margin-bottom:12px}
 .plan-coord-row select{flex:none;width:210px}
 .plan-coord-row input[type="date"]{width:165px;flex:none}
-.coord-person-picker{display:grid;gap:4px;min-width:0}
+.coord-person-picker{min-width:0}
 .plan-coord-row .coord-person-picker{width:min(210px,100%);flex:none}
-.plan-coord-row .coord-person-picker select,.coord-person-picker input[type="search"]{width:100%;min-width:0}
+.coord-person-control{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.coord-person-picker .coord-person-control select{width:100%;min-width:0;border-top-right-radius:0;border-bottom-right-radius:0}
+.coord-person-search-button{position:relative;min-width:40px;padding:0;border:1px solid #b9cde4;border-left:0;border-radius:0 7px 7px 0;background:#edf4fc;color:#174f88;cursor:pointer}
+.coord-person-search-button:hover,.coord-person-search-button[aria-expanded="true"]{background:#dceaf9}
+.coord-person-search-button:disabled{opacity:.55;cursor:default}
+.coord-person-search-button:focus-visible{z-index:1;outline:2px solid #1764b5;outline-offset:1px}
+.coord-person-search-button::before,.coord-person-search-button::after{content:"";position:absolute;left:50%;top:50%;pointer-events:none}
+.coord-person-search-button::before{width:10px;height:10px;border:1.5px solid currentColor;border-radius:50%;transform:translate(-63%,-68%)}
+.coord-person-search-button::after{width:5px;height:1.5px;background:currentColor;transform:translate(26%,128%) rotate(45deg)}
+.coord-person-search{display:grid;gap:3px;margin-top:5px}
+.coord-person-search[hidden]{display:none}
+.coord-person-picker input[type="search"]{width:100%;min-width:0}
 .coord-person-picker small{font-size:12px;color:#52677d}
 .coord-person-picker small:empty{display:none}
-@media(max-width:750px){.planning-shell .plan-coord-row .coord-person-picker{width:100%}}
+@media(max-width:750px){.planning-shell .plan-coord-row .coord-person-picker{width:100%}.coord-person-search-button{min-width:44px}}
 .plan-form-actions{position:sticky;bottom:12px;z-index:30;display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;background:rgba(255,255,255,.96);border:1px solid #d8e3f0;border-radius:12px;padding:14px 18px;margin-top:18px;box-shadow:0 5px 24px #18365a12;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .plan-form-actions .btn.primary{min-width:136px;min-height:44px}
 .plan-action-buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}

@@ -606,7 +606,13 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   const draftCoordination = editor.locator('[data-weekly-coordination]');
   const firstRecipient = draftCoordination.locator('#wc_who_0');
   await expect(firstRecipient).toBeEnabled();
+  const searchButton=draftCoordination.getByRole('button',{name:'搜索协调对象',exact:true}).first();
   const search=draftCoordination.getByRole('searchbox',{name:'搜索协调对象姓名'}).first();
+  await expect(search).toBeHidden();
+  const [selectBox,iconBox]=await Promise.all([firstRecipient.boundingBox(),searchButton.boundingBox()]);
+  assert.ok(selectBox && iconBox && iconBox.x>=selectBox.x+selectBox.width-2 && Math.abs(iconBox.y-selectBox.y)<=1);
+  await searchButton.click();
+  await expect(search).toBeFocused();
   const recipientName=(await firstRecipient.locator('option[value="'+receiver+'"]').getAttribute('data-person-name')).trim();
   await search.fill('没有匹配的匿名姓名');
   await expect(draftCoordination.getByRole('status').filter({hasText:'未找到匹配姓名'})).toBeVisible();
@@ -614,7 +620,11 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   await search.fill(recipientName);
   await search.press('Enter');
   await expect(firstRecipient).toHaveValue(receiver);
-  await search.fill('');
+  await expect(search).toBeHidden();
+  await searchButton.click();
+  await search.fill('保留已选人');
+  await search.press('Escape');
+  await expect(searchButton).toBeFocused();
   await expect(firstRecipient).toHaveValue(receiver);
   const coordinationEditor = draftCoordination.locator('.ql-editor').first();
   await coordinationEditor.fill(outgoing);
@@ -1081,15 +1091,17 @@ test('合并住宅分期按原归属或唯一项目名称回读，无法识别�
   await openWorkspace(reporter,scope.project_id);
   const coord=reporter.locator('[data-weekly-coordination]');
   const project=coord.locator('#wc_project_0');
+  const searchButton=coord.getByRole('button',{name:'搜索协调对象',exact:true}).first();
   const peopleSearch=coord.getByRole('searchbox',{name:'搜索协调对象姓名'}).first();
-  await expect(peopleSearch).toBeDisabled();
+  await expect(searchButton).toBeDisabled();
   await project.selectOption('zhx2');
-  await expect(peopleSearch).toBeEnabled();
+  await expect(searchButton).toBeEnabled();
+  await searchButton.click();
   await peopleSearch.fill('无结果人员');
   await expect(coord.getByText('未找到匹配姓名',{exact:true})).toBeVisible();
   await project.selectOption('');
-  await expect(peopleSearch).toBeDisabled();
-  await expect(peopleSearch).toHaveValue('');
+  await expect(searchButton).toBeDisabled();
+  await expect(peopleSearch).toBeHidden();
   const table=reporter.locator('[data-collaboration-table]');
   await expect(table.locator('td[data-label="项目"]')).toHaveText([
     '匿名新城二期','匿名新城三期',/分期待核对/

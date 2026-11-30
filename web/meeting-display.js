@@ -44,10 +44,16 @@
     try{await MeetingView.authorize(uid,checked,undefined,operatorRequired);}catch(error){if(generation===serial && checked===active){clear(error.message || '授权检查失败，内容已收起。');send('failed',{message:error.message || '授权检查失败'});}}finally{authBusy=false;}
   }
   screen.addEventListener('click',function(event){
-    var section=event.target.closest('[data-meeting-jump]')?.dataset.meetingJump;
-    if(!loaded || !['monthly-summary','monthly-plans'].includes(section))return;
-    var target=screen.querySelector('[data-projection-section="'+section+'"]');
-    if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'});}
+    var button=event.target.closest('.meeting-month-nav [data-meeting-jump]');
+    if(!loaded || !button)return;
+    var target=Array.from(screen.querySelectorAll('[data-projection-section]')).find(function(section){
+      return section.dataset.projectionSection===button.dataset.meetingJump;
+    });
+    if(target){
+      target.tabIndex=-1;target.focus({preventScroll:true});
+      target.style.scrollMarginTop=button.parentElement.offsetHeight+12+'px';
+      target.scrollIntoView({block:'start'});
+    }
   });
   document.getElementById('meeting-fullscreen').onclick=async function(){try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen();}catch(error){status.textContent='请使用浏览器全屏功能或最大化窗口。';}};
   profession.onchange=function(){if(!loaded || !active || active.kind==='arrangement')return;profession.disabled=true;status.textContent='已暂停跟随 · 正在读取所选专业…';send('profession',{line:profession.value});};

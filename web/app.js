@@ -2313,14 +2313,36 @@
   /* 研判行：排除其他行已选（同一行自己可回显） */
   function nodeOptions(selected, selfIdx) { return nodeListOptions(selected, pickedNames(selfIdx), '请选择关键节点…'); }
   function coordinationPersonPicker(select,disabled) {
-    return '<div class="coord-person-picker"><input type="search" autocomplete="off" aria-label="搜索协调对象姓名" placeholder="输入姓名搜索"'
-      +(disabled?' disabled':'')+' oninput="if(!event.isComposing)App.searchCoordinationPeople(this)"'
+    return '<div class="coord-person-picker" onchange="if(event.target.tagName===\'SELECT\')App.closeCoordinationSearch(this)">'
+      +'<div class="coord-person-control">'+select+'<button type="button" class="coord-person-search-button" aria-label="搜索协调对象"'
+      +' title="搜索协调对象" aria-expanded="false" onclick="App.toggleCoordinationSearch(this)"'+(disabled?' disabled':'')+'></button></div>'
+      +'<div class="coord-person-search" hidden><input type="search" autocomplete="off" aria-label="搜索协调对象姓名" placeholder="输入姓名搜索"'
+      +' oninput="if(!event.isComposing)App.searchCoordinationPeople(this)"'
       +' oncompositionend="App.searchCoordinationPeople(this)" onkeydown="App.searchCoordinationPeople(this,event)">'
-      +select+'<small role="status"></small></div>';
+      +'<small role="status"></small></div></div>';
+  }
+  function closeCoordinationSearch(picker,returnFocus) {
+    var panel=picker.querySelector('.coord-person-search');
+    if(panel.hidden)return;
+    var input=panel.querySelector('input'),button=picker.querySelector('button');
+    input.value='';
+    searchCoordinationPeople(input);
+    panel.hidden=true;button.setAttribute('aria-expanded','false');
+    if(returnFocus)button.focus();
+  }
+  function toggleCoordinationSearch(button) {
+    var picker=button.closest('.coord-person-picker'),panel=picker.querySelector('.coord-person-search');
+    if(!panel.hidden)return closeCoordinationSearch(picker);
+    panel.hidden=false;button.setAttribute('aria-expanded','true');
+    panel.querySelector('input').focus();
   }
   function searchCoordinationPeople(input,event) {
-    var picker=input.parentElement,select=picker.querySelector('select');
-    if(!select || input.disabled || event?.isComposing)return;
+    var picker=input.closest('.coord-person-picker'),select=picker.querySelector('select');
+    if(!select || select.disabled || event?.isComposing)return;
+    if(event?.key==='Escape'){
+      event.preventDefault();event.stopPropagation();
+      return closeCoordinationSearch(picker,true);
+    }
     var query=input.value.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
     if(event && !['Enter','ArrowDown'].includes(event.key))return;
     var options=select.coordinationOptions || (select.coordinationOptions=Array.from(select.options));
@@ -2340,6 +2362,7 @@
       if(event.key==='Enter' && matching.length===1){
         select.value=matching[0].value;
         select.dispatchEvent(new Event('change',{bubbles:true}));
+        if(select.isConnected)select.focus();
       }else if(matching.length)select.focus();
     }
   }
@@ -6220,6 +6243,8 @@
 
     addCoord: function () { snapDraft(); S.coordRows.push({}); renderShell(true); saveDraft(true); },
     coordinationPersonPicker:coordinationPersonPicker,
+    closeCoordinationSearch:closeCoordinationSearch,
+    toggleCoordinationSearch:toggleCoordinationSearch,
     searchCoordinationPeople:searchCoordinationPeople,
 
     captureWeeklyCoordination:captureWeeklyCoordination,
