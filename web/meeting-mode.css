@@ -16,7 +16,8 @@
 .meeting-plan-table td[data-label="模块"][rowspan]{background:#e8eff8;border-right:1px solid #d7e2ef}
 @media(min-width:701px){
   .meeting-month-plan-table col:nth-child(1){width:15%}
-  .meeting-month-plan-table col:nth-child(3){width:max(20%,12ch)}
+  .meeting-month-plan-table col:nth-child(2){width:65%}
+  .meeting-month-plan-table col:nth-child(3){width:20%}
   .meeting-coordinate-table th:nth-child(1){width:22%}
   .meeting-coordinate-table th:nth-child(2){width:17%}
   .meeting-coordinate-table th:nth-child(4){width:16%}
@@ -27,6 +28,10 @@
   .meeting-followup-table th:nth-child(6){width:19%}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td){vertical-align:middle}
   .meeting-plan-table:not(.monthly-summary-table) :is(th,td[data-label="模块"],td[data-label="完成时间"]){text-align:center}
+}
+@media(min-width:701px) and (max-width:900px){
+  .meeting-month-plan-table col:nth-child(2){width:60%}
+  .meeting-month-plan-table col:nth-child(3){width:25%}
 }
 .meeting-month-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}.meeting-month-stack>.meeting-section{min-width:0;margin:0}.meeting-month-stack h2{padding-bottom:10px;border-bottom:1px solid #dce6f1}
 .meeting-plan-month{color:#415b76;font-size:13px;white-space:nowrap}
