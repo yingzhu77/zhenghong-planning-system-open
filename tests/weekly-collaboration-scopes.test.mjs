@@ -11,7 +11,7 @@ import { executeDatabase, withIdentity } from '../server/database.mjs';
 import { confirmMonthlyPlan, withdrawMonthlyPlan } from '../server/monthly-plans.mjs';
 import { listReportAttachments } from '../server/report-attachments.mjs';
 import { createWeeklyCollaboration } from '../server/weekly-collaboration.mjs';
-import { initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
+import { applyTestMigrations, initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
 
 const week = '2026-11-09';
 const month = '2026-11';
@@ -36,7 +36,7 @@ const denied = error => error.status === 403;
 const conflict = error => error.status === 409;
 const collaborationGuard = error => error.code === 'P3801' || error.status === 409;
 
-async function fixture(t, through = 52) {
+async function fixture(t, through = Infinity) {
   const database = await initializedDatabase({through:38});
   t.after(() => database.close());
   const admin = testPool(database, null);
@@ -110,9 +110,7 @@ async function fixture(t, through = 52) {
     if(through!==48)await database.exec(await readFile(new URL('../db/049-filling-text-format.sql',import.meta.url),'utf8'));
   };
   if (through >= 48) await upgradeFormatting();
-  for (const file of ['050-weekly-actual-completion-date.sql','051-live-report-references.sql','052-weekly-report-amendment.sql']) {
-    if (through>=Number(file.slice(0,3))) await database.exec(await readFile(new URL('../db/'+file,import.meta.url),'utf8'));
-  }
+  await applyTestMigrations(database, { after:49, through });
   return { database, admin, pool, upgrade, upgradeItems, upgradeMonths, upgradeWithdrawals, upgradeSupplements, upgradeFollowups, upgradeOutgoing, upgradeFormatting,
     service:createWeeklyCollaboration(pool) };
 }

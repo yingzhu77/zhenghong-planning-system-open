@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import * as Y from 'yjs';
-import {initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
+import {applyTestMigrations,initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
 import {withIdentity} from '../server/database.mjs';
 import {createWeeklyCollaboration} from '../server/weekly-collaboration.mjs';
 import {previewCompletion,requestCompletion} from '../server/completions.mjs';
@@ -20,6 +20,7 @@ test('052 preserves original self-referenced completion evidence and permits a g
   const migration=await readFile(new URL('../db/052-weekly-report-amendment.sql',import.meta.url),'utf8');
   const upgrade=async()=>{await db.exec('RESET ROLE');await db.exec(migration);};
   await upgrade();
+  await applyTestMigrations(db,{after:52});
   const pid='sample-amendment',lead={id:'sample-author'},other={id:'sample-peer'},ops={id:'sample-admin'},line='工程';
   await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'隔离工程项目')",[pid]);
   for(const [person,role] of [[lead,'pm'],[other,'pm'],[ops,'ops']]){
