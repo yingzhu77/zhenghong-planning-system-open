@@ -9,20 +9,28 @@
  function readOnly(){return !!(cfg.readOnly&&cfg.readOnly());}
  function canUpload(s){return !readOnly()&&s.can_upload!==false;}
  function arg(value){return esc(JSON.stringify(String(value)));}
- function state(pid){if(!states.has(pid))states.set(pid,{loaded:false,loading:false,busy:false,items:[],categories:[],configured:false,unlocked:false,can_manage:false,q:'',category:'',history:false,title:'',uploadCategory:'其他',newVersion:null,file:null,error:'',notice:''});return states.get(pid);}
+ function state(pid){if(!states.has(pid))states.set(pid,{loaded:false,pendingRead:null,busy:false,items:[],categories:[],configured:false,unlocked:false,can_manage:false,q:'',category:'',history:false,title:'',uploadCategory:'其他',newVersion:null,file:null,error:'',notice:''});return states.get(pid);}
  function current(){if(!activePid||cfg.projectId&&cfg.projectId()!==activePid)return null;return {pid:activePid,s:state(activePid)};}
  function token(pid){return {pid:pid,epoch:epoch,uid:uid,session:session,readOnly:readOnly()};}
  function here(t){return t.epoch===epoch&&t.uid===S.uid&&t.session===S.session&&t.readOnly===readOnly()&&activePid===t.pid&&(!cfg.projectId||cfg.projectId()===t.pid);}
  function result(response){if(!response||response.error)throw new Error(response&&response.error&&response.error.message||'共享资料请求失败');return response.data;}
  async function reload(){
-  var c=current();if(!c||c.s.loading||c.s.busy)return;
-  var t=token(c.pid),s=c.s;s.loading=true;s.error='';
+  var c=current();if(!c||c.s.busy)return;
+  var s=c.s, request=token(c.pid);
+  s.pendingRead=request;
+  s.error='';
   try{
    var data=result(await cfg.request('/api/project-library/list',{project_id:c.pid,q:s.q,category:s.category,include_withdrawn:s.history}));
-   if(!here(t))return;
+   if(s.pendingRead!==request||!here(request))return;
    s.items=data.items||[];s.categories=data.categories||s.items.map(function(x){return x.category;});s.configured=!!data.configured;s.unlocked=!!data.unlocked;s.can_manage=!!data.can_manage;s.can_upload=data.can_upload!==false;s.loaded=true;
-  }catch(error){if(here(t)){s.loaded=true;s.error=error.message;}}
-  finally{if(here(t)){s.loading=false;cfg.render();}else s.loading=false;}
+  }catch(error){
+   if(s.pendingRead===request&&here(request)){s.items=[];s.loaded=true;s.error=error.message;}
+  }finally{
+   if(s.pendingRead===request){
+    s.pendingRead=null;
+    if(here(request))cfg.render();
+   }
+  }
  }
  function edit(field,value){var c=current();if(!c||c.s.busy||['q','category','title','uploadCategory','history'].indexOf(field)<0||(['title','uploadCategory'].includes(field)&&!canUpload(c.s)))return;c.s[field]=value;}
  function pickFile(input){var c=current();if(!c||c.s.busy||!canUpload(c.s))return;var f=input.files&&input.files[0];c.s.file=f||null;if(f&&!c.s.title)c.s.title=f.name.replace(/\.[^.]+$/,'');}
@@ -34,7 +42,7 @@
   }
   var s=state(pid),disabled=s.busy?' disabled':'',categories=Array.from(new Set(s.categories.concat(s.category?[s.category]:[]))).sort();
   var suggestions=Array.from(new Set(categories.concat(['项目图纸','计划资料','会议资料','项目报告','其他'])));
-  if(!s.loaded&&!s.loading&&!s.busy)Promise.resolve().then(function(){if(activePid===pid)return reload();});
+  if(!s.loaded&&!s.pendingRead&&!s.busy)Promise.resolve().then(function(){if(activePid===pid&&!s.pendingRead&&!s.loaded)return reload();});
   var rows=s.items.map(function(row){
    var withdrawn=!!row.withdrawn_at,blocked=!s.unlocked||withdrawn||s.busy;
    return '<tr><td data-label="资料"><b>'+esc(row.title)+'</b><div class="muted">'+esc(row.name)+' · v'+esc(row.version)+'</div>'+(withdrawn?'<span class="badge">已撤回，历史保留</span>':'')+'</td>'
@@ -46,7 +54,7 @@
     +(!withdrawn&&canUpload(s)?'<button type="button" class="btn ghost sm" onclick="ProjectLibrary.version('+arg(row.id)+')"'+disabled+'>上传新版本</button>':'')
     +(!readOnly()&&row.can_withdraw?'<button type="button" class="btn ghost sm" onclick="ProjectLibrary.withdraw('+arg(row.id)+')"'+disabled+'>撤回</button>':'')+'</div></td></tr>';
   }).join('');
-  return '<section class="card project-library"><div class="cardhd"><h3>资料共享</h3><button type="button" class="btn ghost sm" onclick="ProjectLibrary.reload()"'+(s.busy||s.loading?' disabled':'')+'>刷新资料</button></div>'
+  return '<section class="card project-library"><div class="cardhd"><h3>资料共享</h3><button type="button" class="btn ghost sm" onclick="ProjectLibrary.reload()"'+(s.busy||s.pendingRead?' disabled':'')+'>刷新资料</button></div>'
    +'<p class="library-guide">按资料名称或分类查找本项目文件。'+(readOnly()?'只读查看：验证独立项目下载口令后可水印预览与下载。':'上传时可选已有分类，也可自行填写，留空归入“其他”。')+'</p>'
    +'<p class="muted">一期支持PDF、PNG、JPEG，单件不超过8 MiB，PDF最多200页、静态图片最多30MP。这里只管理新共享资料，原项目图纸、周报附件及外链保持原有入口。</p>'
    +(s.error?'<p class="notice err" role="alert">'+esc(s.error)+'</p>':'')+(s.notice?'<p class="notice" role="status">'+esc(s.notice)+'</p>':'')
@@ -64,8 +72,8 @@
    +'<div class="library-filters"><label>查找名称<input value="'+esc(s.q)+'" oninput="ProjectLibrary.edit(\'q\',this.value)" maxlength="200"'+disabled+'></label>'
    +'<label>分类<select onchange="ProjectLibrary.edit(\'category\',this.value);ProjectLibrary.reload()"'+disabled+'><option value="">全部分类</option>'+categories.map(function(x){return '<option value="'+esc(x)+'"'+(x===s.category?' selected':'')+'>'+esc(x)+'</option>';}).join('')+'</select></label>'
    +'<label class="library-history"><input type="checkbox"'+(s.history?' checked':'')+' onchange="ProjectLibrary.edit(\'history\',this.checked);ProjectLibrary.reload()"'+disabled+'>包括已撤回历史</label><button type="button" class="btn ghost" onclick="ProjectLibrary.reload()"'+disabled+'>查找</button></div>'
-   +(s.loading?'<p class="muted" role="status">正在读取共享资料…</p>':'')
-   +'<div class="tablewrap"><table class="library-table"><thead><tr><th>资料及版本</th><th>分类</th><th>格式／大小</th><th>上传人／时间</th><th>操作</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" class="empty">'+(s.loading?'读取中…':'暂无符合条件的共享资料。')+'</td></tr>')+'</tbody></table></div></section>';
+   +(s.pendingRead?'<p class="muted" role="status">正在读取共享资料…</p>':'')
+   +'<div class="tablewrap"><table class="library-table"><thead><tr><th>资料及版本</th><th>分类</th><th>格式／大小</th><th>上传人／时间</th><th>操作</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" class="empty">'+(s.pendingRead?'读取中…':'暂无符合条件的共享资料。')+'</td></tr>')+'</tbody></table></div></section>';
  }
  async function write(operation,body){
   if(operation!=='unlock'&&readOnly())return false;

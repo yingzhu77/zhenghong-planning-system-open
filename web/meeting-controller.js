@@ -24,11 +24,12 @@
       (project.lines || []).forEach(function(line){if(typeof line==='string' && line && !lines.includes(line))lines.push(line);});
     });return lines;
   }
-  function show(value,automatic){
+  function show(value,automatic,professionScope){
     if(!valid())return stop();
     if(child.closed)return stop();
-    lastSent=global.MeetingView.target(value);lastAutomatic=!!automatic;pending=true;error='';sequence++;
-    send('show',{uid:uid,target:lastSent,sequence:sequence,professions:professionOptions(lastSent)});mount();
+    var target=global.MeetingView.target(value);
+    lastSent={target:target,professionScope:professionScope || target};lastAutomatic=!!automatic;pending=true;error='';sequence++;
+    send('show',{uid:uid,target:target,sequence:sequence,professions:professionOptions(lastSent.professionScope)});mount();
   }
   function start(windowRef){
     if(active()){if(windowRef && windowRef!==child)windowRef.close();child.focus();return;}
@@ -57,18 +58,19 @@
     if(!valid())return stop();
     if(packet.type==='ready'){
       connected=true;send('heartbeat',{uid:uid});
-      var current=selection(),next=following?current || lastSent:lastSent || current;
-      if(next)show(next);
+      var current=selection();
+      if(current && (following || !lastSent))show(current);
+      else if(lastSent)show(lastSent.target,false,lastSent.professionScope);
     }else if(packet.type==='displayed' && packet.sequence===sequence){
-      connected=true;pending=false;error='';lastShown={target:lastSent,title:String(packet.title || '').slice(0,500)};
+      connected=true;pending=false;error='';lastShown=lastSent;
       send('following',{following:following});mount();
     }else if(packet.type==='failed' && (packet.sequence===undefined || packet.sequence===sequence)){
       pending=false;error=String(packet.message || '投影读取失败，请重试。').slice(0,500);mount();
     }else if(packet.type==='profession'){
-      var base=lastShown && lastShown.target || lastSent,now=context();
+      var base=(lastShown || lastSent)?.professionScope,now=context();
       if(!base || base.kind==='arrangement' || typeof packet.line!=='string' || packet.line && !professionOptions(base).includes(packet.line))return;
       var projects=base.projectIds.filter(function(pid){return !packet.line || (now.projectProfessions || []).some(function(project){return project.project_id===pid && (project.lines || []).includes(packet.line);});});
-      if(!projects.length)return;following=false;show(Object.assign({},base,{projectIds:projects,line:packet.line}));send('following',{following:false});
+      if(!projects.length)return;following=false;show(Object.assign({},base,{projectIds:projects,line:packet.line}),false,base);send('following',{following:false});
     }else if(packet.type==='closed'){
       // beforeunload also runs during refresh. Only the Window.closed flag
       // proves the projection ended; a reload must keep the same session.
@@ -88,7 +90,7 @@
   function toggle(){
     if(!active())return;
     following=!following;
-    if(!following && pending && lastAutomatic && lastShown){sequence++;lastSent=lastShown.target;pending=false;send('freeze');}
+    if(!following && pending && lastAutomatic && lastShown){sequence++;lastSent=lastShown;pending=false;send('freeze');}
     send('following',{following:following});
     if(following){var value=selection();if(value)show(value,true);}
     mount();

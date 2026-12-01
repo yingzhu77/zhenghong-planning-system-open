@@ -214,14 +214,25 @@ function findHeaders(grid, start, end) {
       // Reuse only the latest explicit layout on this sheet, and only when the
       // remaining captions agree at the same coordinates. No prior data flows.
       const priorRows = [...grid.rows.keys()].filter(r => r < start).sort((a, b) => b - a);
-      const previous = priorRows.map(r => headerFields(grid, r)).find(v => completeHeaders(v));
+      let previous;
+      for (const priorRow of priorRows) {
+        const candidate = headerFields(grid, priorRow);
+        if (completeHeaders(candidate)) { previous = candidate; break; }
+      }
       const keys = ['mod', 'part', 'due', 'reporter', 'standard', 'sequence', 'progress', 'progressNote', 'actualDue'];
       if (previous && fields.nameCols.every(col => previous.nameCols.includes(col))
           && (!grid.rowHidden.has(previous.row) || fields.sequence === previous.sequence && fields.progress && fields.progress === previous.progress)
           && keys.every(key => !fields[key] || fields[key] === previous[key])) {
-        const inherited = completeHeaders({ ...previous, ...fields, row, nameCols: previous.nameCols, inherited_from: previous.row });
-        if(inherited && previous.actualDue && !fields.actualDue && normalized(grid.at(row,previous.actualDue)?.text))delete inherited.actualDue;
-        if(inherited && !fields.progressNote)delete inherited.progressNote;
+        // A visible new caption owns its column even when it is not a plan field.
+        const hasCaption = col => Boolean(normalized(grid.at(row, col)?.text));
+        const nameCols = previous.nameCols.filter(col => fields.nameCols.includes(col) || !hasCaption(col));
+        const layout = { ...previous, ...fields, row, nameCols, inherited_from: previous.row };
+        if (nameCols.length !== previous.nameCols.length && !fields.nameFallback) delete layout.nameFallback;
+        for (const key of keys) {
+          if (previous[key] && !fields[key] && hasCaption(previous[key])) delete layout[key];
+        }
+        if (!fields.progressNote) delete layout.progressNote;
+        const inherited = completeHeaders(layout);
         if (inherited && (!found || inherited.score > found.score)) found = inherited;
       }
     }

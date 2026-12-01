@@ -205,7 +205,14 @@
   function aiSnapshot(target) {
     var key = draftKey(target), raw = global.localStorage.getItem(storageKey(key));
     if (draftReadErrors.has(key)) throw new Error(draftReadErrors.get(key));
-    return JSON.stringify([scope(), target, aiRows(target), raw]);
+    // Capturing the date input turns an unset completion date into an empty string.
+    var rows = aiRows(target).map(function (row) {
+      if (row.actual_completion_date !== '') return row;
+      var normalized = Object.assign({}, row);
+      delete normalized.actual_completion_date;
+      return normalized;
+    });
+    return JSON.stringify([scope(), target, rows, raw]);
   }
   function aiContext() {
     if (!canConfirm() || (S.profile || {}).status !== 'approved') return [];
@@ -410,7 +417,16 @@
     if (reportScope()) payload.report_scope_id = reportScope().id;
     if (cfg.richCollect) payload = cfg.richCollect(payload);
     var token = { uid: S.uid, session: S.session, scope: scope(), key: key };
-    try{token.draftRaw=global.localStorage.getItem(storageKey(key));token.draftRawReadable=true;}catch(error){token.draftRawReadable=false;}
+    // Only the separate month editor can confirm and clear its own local draft.
+    var snapshot = (which === 'next' || !inlineCurrentPlan()) && draftSnapshots.get(key);
+    if (snapshot) {
+      try {
+        if (global.localStorage.getItem(storageKey(key)) !== snapshot.raw) {
+          cfg.toast('其他窗口已修改月计划草稿，请保留当前输入并刷新页面核对。', 'err');
+          return false;
+        }
+      } catch (error) { snapshot = null; }
+    }
     busy.set(key, token); cfg.render();
     try {
       var result = await cfg.request('/api/monthly-plans/confirm', payload);
@@ -429,7 +445,7 @@
       }
       if(target===month()){references.set(draftKey(target),referenceToken(reportScope()?currentScopePlans():[plan]));referenceConflicts.delete(draftKey(target));}
       if (target === month()) apply();
-      if(sameConfirmation(plan,payload) && token.draftRawReadable && !(professionalScope() && target===month() && inlineCurrentPlan()))discardDraft(target,token.draftRaw);
+      if(snapshot && sameConfirmation(plan,payload))discardDraft(target,snapshot.raw);
       try { await reloadConfirmed(token, target); } catch (error) { if (stillHere(token)) flush(); }
       if (!stillHere(token)) return false;
       if (!planFor(target)) S.monthlyPlans = (S.monthlyPlans || []).concat([plan]);
@@ -463,20 +479,32 @@
     var rawBefore=null,hadDraft=drafts.has(key),draftBefore=hadDraft?JSON.parse(JSON.stringify(drafts.get(key))):null,originalRows=[];
     try{rawBefore=global.localStorage.getItem(storageKey(key));}catch(error){cfg.toast('原本机草稿读取失败，尚未撤回；请先保留原文。','err');return false;}
     if(hadDraft)originalRows=draftBefore;else if(rawBefore!=null)originalRows=readDraft(key);
+    var snapshotBefore=draftSnapshots.get(key),recoveryRaw=rawBefore;
     var hasOriginal=originalRows.some(function(row){return row.name || row.mod || row.due;});
     function restoreOriginal(){
       if(!stillHere(token))return;
-      if(hadDraft)drafts.set(key,draftBefore);else drafts.delete(key);
-      try{if(rawBefore==null)global.localStorage.removeItem(storageKey(key));else global.localStorage.setItem(storageKey(key),rawBefore);}
+      var restoreCached=hadDraft;
+      try{
+        var latest=global.localStorage.getItem(storageKey(key));
+        if(latest!==recoveryRaw){
+          // Refresh clean cached rows from the other tab while retaining local unsaved edits.
+          restoreCached=hadDraft && snapshotBefore && JSON.stringify(draftBefore)!==snapshotBefore.rows;
+        }else if(recoveryRaw!==rawBefore){
+          if(rawBefore==null)global.localStorage.removeItem(storageKey(key));else global.localStorage.setItem(storageKey(key),rawBefore);
+        }
+      }
       catch(error){cfg.toast('原草稿仍在当前页面，恢复本机保存失败，请先复制原内容。','err');}
-      if(hadDraft)rememberDraft(key,draftBefore,rawBefore);else draftSnapshots.delete(key);
+      if(restoreCached)drafts.set(key,draftBefore);else drafts.delete(key);
+      if(restoreCached && snapshotBefore)draftSnapshots.set(key,snapshotBefore);else draftSnapshots.delete(key);
       recoveringWithdrawals.delete(key);
     }
     // Keep a recovery copy before sending the request: an interrupted response
     // must not strand the original next-month input after a successful withdrawal.
     if (which === 'next' || !inlineCurrentPlan()) {
       recoveringWithdrawals.add(key); drafts.set(key,hasOriginal?originalRows:(plan.items || []).map(function(item,index){return planItem(plan,item,index);}));
-      if (!saveDraft()) { restoreOriginal(); cfg.toast('本机恢复草稿未能保存，尚未撤回；请先复制计划内容后重试。','err'); return false; }
+      var recoverySaved=saveDraft(),recoverySnapshot=draftSnapshots.get(key);
+      if(recoverySnapshot && recoverySnapshot!==snapshotBefore)recoveryRaw=recoverySnapshot.raw;
+      if (!recoverySaved) { restoreOriginal(); cfg.toast('本机恢复草稿未能保存，尚未撤回；请先复制计划内容后重试。','err'); return false; }
     }
     if (which !== 'next' && cfg.saveFormDraft && !cfg.saveFormDraft(true)) {
       restoreOriginal();

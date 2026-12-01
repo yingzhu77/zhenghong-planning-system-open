@@ -262,6 +262,7 @@ function run(role, options = {}) {
           onAuthStateChange: callback => { authListener = callback; },
           signOut: async () => {
             logoutCount++;
+            if (options.signOutWait) await options.signOutWait;
             if (options.signOutError) return {error: {message: '匿名测试退出失败'}};
             if (options.emitSignOut && authListener) authListener('SIGNED_OUT');
             return {error: null};
@@ -300,7 +301,7 @@ function run(role, options = {}) {
   return new Promise((resolve, reject) => {
     setTimeout(() => {
       if (!sandbox.App) return reject(new Error('App 未挂载'));
-      resolve({ App: sandbox.App, OverviewMeetings: sandbox.OverviewMeetings, root, inputs, writes, reads, requests, passwordGate, auth: {get logoutCount() {return logoutCount;}} });
+      resolve({ App: sandbox.App, OverviewMeetings: sandbox.OverviewMeetings, window:sandbox, root, inputs, writes, reads, requests, passwordGate, auth: {get logoutCount() {return logoutCount;}} });
     }, 60);
   });
 }
@@ -370,6 +371,20 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
       ok(signingOut.root.innerHTML === loggedOutHtml && signingOut.reads.length === 0 && signingOut.requests.length === 0, '退出后迟到的改密结果不能恢复旧账号或读取业务');
     } else ok(false, '提报人初始密码会话缺少改密入口');
     console.log('First-login password gate render OK');
+  }
+
+  {
+    let release, stopped = 0;
+    const options = {signOutError:true, emitSignOut:true, signOutWait:new Promise(resolve => { release=resolve; })};
+    const workbench = await run('ops', options), original = workbench.root.innerHTML;
+    const alert = makeEl('toast');workbench.inputs.set('toast', alert);
+    workbench.window.MeetingController = {stop() { stopped++; }, refresh() {}};
+    const first = workbench.App.logout(), duplicate = workbench.App.logout();
+    ok(workbench.auth.logoutCount === 1 && stopped === 0, '退出请求等待期间应合并重复点击并保留投影');
+    release();await Promise.all([first, duplicate]);
+    ok(workbench.root.innerHTML === original && stopped === 0 && has(alert.textContent, '退出失败'), '退出失败后应保留工作台和投影，显示原因供重试');
+    options.signOutError = false;await workbench.App.logout();
+    ok(workbench.auth.logoutCount === 2 && stopped === 1 && !nav(workbench.root.innerHTML) && has(workbench.root.innerHTML, '已退出登录'), '退出重试成功后才收起投影、清理工作台并返回登录页');
   }
 
   /* ---------- 运营 / 总裁端 ---------- */

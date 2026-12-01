@@ -237,6 +237,56 @@ test('a successful own confirmation never clears a different same-account draft 
   assert.equal(await pending,true);assert.equal(h.storage.get(saved.key),newerRaw);assert.match(h.api.toolbarHtml(),/<strong>另一个标签新保存的稿<\/strong>/);assert.equal(h.api.saveDraft(),true);assert.equal(h.storage.get(saved.key),newerRaw);
 });
 
+test('a stale month editor cannot confirm after another tab saves a newer draft', async () => {
+  const h = harness();
+  const saved = retainedNext(h);
+  const other = harness(undefined, h.storage);
+  fillNext(other, '另窗最新计划');
+  assert.equal(other.api.saveDraft(), true);
+  const latest = h.storage.get(saved.key);
+
+  assert.equal(await h.api.confirmNext(), false);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.storage.get(saved.key), latest);
+  assert.match(h.api.plannerHtml(), /重要下月原稿/);
+  assert.match(h.messages.at(-1)[0], /其他窗口/);
+  assert.equal(await other.api.confirmNext(), true);
+  assert.equal(other.calls[0].body.items[0].name, '另窗最新计划');
+});
+
+test('confirming from the current weekly form preserves a separate draft prepared the preceding month', async () => {
+  const h = harness();
+  const saved = retainedNext(h);
+  h.S.pmPeriod = '2026-11-02';
+  h.S.bizItems = [{ mod: '本月模块', name: '本周表格中的计划', due: '' }];
+  assert.equal(await h.api.confirmCurrent(), true);
+  assert.equal(h.calls[0].body.items[0].name, '本周表格中的计划');
+  assert.equal(h.storage.get(saved.key), saved.raw);
+  assert.match(h.api.toolbarHtml(), /重要下月原稿/);
+});
+
+test('rejected withdrawal preserves a newer draft another tab saved while the request was in flight', async () => {
+  for (const existing of [false, true]) {
+    let finish;
+    const h = harness(() => new Promise(resolve => { finish = resolve; }));
+    if (existing) retainedNext(h);
+    h.sandbox.confirm = () => true;
+    h.S.monthlyPlans = [plan({ plan_month: '2026-11-01' })];
+    const pending = h.api.withdrawNext();
+    assert.equal(h.calls.length, 1);
+    const other = harness(undefined, h.storage);
+    fillNext(other, '撤回期间另窗保存的事项');
+    assert.equal(other.api.saveDraft(), true);
+    const [key, latest] = [...h.storage][0];
+    finish({ error: { code: 'monthly_plan_in_use', message: '计划已被引用' } });
+    assert.equal(await pending, false);
+    assert.equal(h.storage.get(key), latest);
+    assert.equal(h.S.monthlyPlans.length, 1);
+    h.api.select('next');
+    assert.match(h.api.toolbarHtml(), /撤回期间另窗保存的事项/);
+  }
+});
+
 test('month follows the selected week Monday, including weeks across a year boundary', () => {
   const h = harness();
   h.S.pmPeriod = '2027-01-01';
@@ -585,6 +635,18 @@ test('AI new month plans append to the unconfirmed local form, preserve original
   assert.equal(result.count,1);assert.match(result.message,/尚未确认月计划或提交周报/);assert.deepEqual(clone(h.S.bizItems[0]),before[0]);
   assert.equal(h.S.bizItems[1].due,'2026-11-15','cross-month original deadline is preserved');assert.equal(h.S.bizItems[1].prog,'9月30日启动');assert.deepEqual(h.calls,[]);
   h.api.aiUndo(result.transaction);assert.deepEqual(clone(h.S.bizItems),before);assert.deepEqual(h.calls,[]);
+});
+
+test('AI month undo preserves the form after capturing empty dates and refuses to discard an entered completion date', () => {
+  const h = harness();
+  const request = monthlyAI(h);
+  const { transaction } = h.api.aiApply(request.context, request.candidate);
+  h.S.bizItems[0].actual_completion_date = '2026-10-20';
+  assert.throws(() => h.api.aiUndo(transaction), /后续修改/);
+  assert.equal(h.S.bizItems[0].actual_completion_date, '2026-10-20');
+  h.S.bizItems[0].actual_completion_date = '';
+  h.api.aiUndo(transaction);
+  assert.deepEqual(clone(h.S.bizItems), []);
 });
 test('AI next month proposal uses the existing separate month draft and preserves the current week',()=>{
   const h=harness();h.S.bizItems=[{name:'当前周输入',mod:'原模块',due:'',prog:'本人进展'}];const before=clone(h.S.bizItems),f=monthlyAI(h,'2026-11');

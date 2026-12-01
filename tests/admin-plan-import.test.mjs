@@ -64,6 +64,48 @@ test('可见重复表头的序号及反馈列吻合时借用此前隐藏表头�
   assert.ok(mismatched.warnings.some(w=>w.code==='headers_not_found'));
 });
 
+test('借用上月表头补齐空白列时，本月已改作他用的列不进入完成反馈和计划字段', async () => {
+  const bytes = workbook([{ name: '工程', xml: sheet([
+    title(1, '2026年10月'),
+    row(2, [inline('A2','事项'), inline('B2','序号'), inline('C2','事项'), inline('D2','完成标准'),
+      inline('E2','计划完成时间'), inline('F2','主责人'), inline('G2','完成情况')]),
+    title(5),
+    row(6, [inline('A6','事项'), inline('B6','序号'), inline('D6','联系人'), inline('F6','主责人'), inline('G6','需协调配合')]),
+    row(7, [inline('A7','工程'), number('B7',1), inline('C7','设计交底'), inline('D7','示例联系人'),
+      inline('E7','2026-11-28'), inline('F7','示例负责人'), inline('G7','需设计专业配合')])
+  ]) }]);
+  const direct = await parseAdminPlanImport(bytes, {...options, evidence:true});
+  const { batches: [current] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(current.rows, direct.rows);
+  assert.equal(current.rows.length, 1);
+  const [item] = current.rows;
+  assert.equal(item.name, '设计交底');
+  assert.equal(item.due, '2026-11-28');
+  assert.equal(item.standard, '');
+  assert.equal(item.progress, '');
+  assert.deepEqual(item.source_refs.standard_cells, []);
+  assert.deepEqual(item.source_refs.progress_cells, []);
+});
+
+test('先前合并的事项列改作协调列后，既不取作任务名或模块，也不再用来补造空行', async () => {
+  const old = [title(1, '2026年10月'), row(2, [inline('A2','序号'), inline('B2','事项'),
+    inline('D2','完成标准'), inline('E2','计划完成时间'), inline('F2','主责人')]), title(5)];
+  const header = (first, second) => row(6, [inline('A6','序号'), inline('B6',first), inline('C6',second), inline('F6','主责人')]);
+  const bytes = workbook([
+    { name:'工程', xml:sheet([...old,header('事项','协调单位'),
+      row(7,[number('A7',1),inline('B7','现场交底'),inline('C7','示例单位'),inline('E7','2026-11-26')])],['B2:C2']) },
+    { name:'设计', xml:sheet([...old,header('需协调配合','事项'),
+      row(7,[number('A7',1),inline('B7','联系工程'),inline('C7','设计会审'),inline('D7','初稿')]),
+      row(8,[number('A8',2),inline('B8','需其他专业配合'),inline('D8','交付要求')])],['B2:C2']) }
+  ]);
+  const direct = await parseAdminPlanImport(bytes, {...options, evidence:true});
+  const { batches:[current] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(current.rows, direct.rows);
+  assert.deepEqual(current.rows.map(item => [item.name, item.mod, item.source_refs.name_cells]), [
+    ['现场交底','工程',['s0!B7']], ['设计会审','设计',['s1!C7']]
+  ]);
+});
+
 test('只有内嵌图片的工作表在双月预览单列，混有文字的未标月数据继续待核对', async () => {
   const image = '<c r="A1" t="str"><f>_xlfn.DISPIMG("ID_fixture",1)</f><v>=DISPIMG("ID_fixture",1)</v></c>';
   const bytes = workbook([

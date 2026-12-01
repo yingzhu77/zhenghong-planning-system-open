@@ -1125,6 +1125,13 @@
     if(S.session!==next && window.PasswordChange)window.PasswordChange.close();
     S.session=next; S.uid=uidFrom(S.session);
   }
+  var manualLogoutSession = null;
+  function finishLogout(message) {
+    bindSession(null);
+    S.profile = null;
+    resetPageData();
+    renderLogin(message);
+  }
   async function resolveUid() {
     var u = uidFrom(S.session); if (u) return u;
     try { var g = await cloud.auth.getUser(); return uidFrom(g && g.data); } catch (e) { return null; }
@@ -5961,15 +5968,18 @@
     },
 
     logout: async function () {
-      if (attachmentBusy() || !canLeaveWeeklyCollaboration()) return;
-      if(window.PasswordChange)window.PasswordChange.close();
-      resetPageData();
-      try { await cloud.auth.signOut(); } catch (e) {}
-      S.session = null; S.uid = null; S.profile = null;
-      S.projects = []; S.milestones = []; S.reports = []; S.members = []; S.pms = []; S.orgList = []; S.versions = [];
-      S.master = []; S.phases = []; S.drawings = []; S.lineEdits = {};
-      S.reviews = []; S.leaderNotes = []; S.briefDrafts = {}; S.formRich={}; S.reviewRichDrafts={};
-      renderLogin('已退出登录');
+      if (!S.session || manualLogoutSession || attachmentBusy() || !canLeaveWeeklyCollaboration()) return;
+      var session = S.session;
+      manualLogoutSession = session;
+      try {
+        var result = await cloud.auth.signOut();
+        if (result?.error) throw new Error(result.error.message || '服务器未确认退出');
+        if (S.session === session) finishLogout('已退出登录');
+      } catch (error) {
+        if (S.session === session) toast('退出登录失败，请重试。' + (error?.message || ''), 'err');
+      } finally {
+        manualLogoutSession = null;
+      }
     },
 
     sendCode: async function () {
@@ -6965,10 +6975,7 @@
     try {
       cloud.auth.onAuthStateChange(function (event) {
         if (event === 'SIGNED_OUT' && (S.session || S.profile)) {
-          if(window.PasswordChange)window.PasswordChange.close();
-          S.session = null; S.uid = null; S.profile = null;
-          resetPageData();
-          renderLogin('登录已失效，请重新登录');
+          finishLogout(manualLogoutSession && S.session === manualLogoutSession ? '已退出登录' : '登录已失效，请重新登录');
         }
       });
     } catch (e) { /* 非致命 */ }
