@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import sharp from 'sharp';
 import {PDFDocument} from 'pdf-lib';
-import {initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
+import {applyTestMigrations,initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
 import {seedDemo} from '../scripts/seed-demo.mjs';
 import {createUser} from '../scripts/create-user.mjs';
 import {executeDatabase,withIdentity} from '../server/database.mjs';
@@ -43,6 +43,7 @@ test('040 preserves all existing profiles and business rows, defaults to full ac
  assert.deepEqual((await admin.query("SELECT to_jsonb(p)-'viewer_access' AS data FROM public.profiles p ORDER BY user_id")).rows,before);
  assert.deepEqual((await admin.query('SELECT to_jsonb(p) AS data FROM public.projects p ORDER BY id')).rows,business);
  assert.equal((await admin.query("SELECT count(*)::int AS n FROM public.profiles WHERE viewer_access<>'full'")).rows[0].n,0);
+ await applyTestMigrations(db,{after:40});
  assert.equal((await managementRead(testPool(db),{id:'legacy-viewer'},{view:'projects'})).projects.length,2);
 });
 

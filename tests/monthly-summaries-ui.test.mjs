@@ -112,7 +112,7 @@ test('projection shows monthly completion as an independent block and does not t
 });
 
 test('commercial projection displays confirmed current-month plans without a weekly report and keeps profession/history boundaries',()=>{
- const f=fixture(),period=f.PlanningWindows.todayShanghai(),month=period.slice(0,7),plan={id:'confirmed-commercial',project_id:'project-a',line:'机电工程',owner_id:'anonymous-owner',owner_name:'匿名提报人',plan_month:month+'-01',items:[{source_id:'confirmed-source',mod:'设备',name:'未报周进展的商业确认事项',due:month+'-28'}],rich_text:{v:1,fields:{'items.0.name':{ops:[{insert:'未报周进展的商业确认事项',attributes:{bold:true}}]}}}};
+ const f=fixture(),period='2026-12-01',month='2026-11',plan={id:'confirmed-commercial',project_id:'project-a',line:'机电工程',owner_id:'anonymous-owner',owner_name:'匿名提报人',plan_month:month+'-01',items:[{source_id:'confirmed-source',mod:'设备',name:'未报周进展的商业确认事项',due:month+'-28'}],rich_text:{v:1,fields:{'items.0.name':{ops:[{insert:'未报周进展的商业确认事项',attributes:{bold:true}}]}}}};
  const model={target:f.MeetingView.target({type:'com',projectIds:['project-a'],period,line:'机电工程',section:'plans'}),projects:[{id:'project-a',name:'匿名商业'}],reports:[],plans:[plan,{...plan,id:'other-profession',line:'招采',items:[{name:'另一专业不应展示'}]}],nodes:[],drawings:[],attachments:[],readAt:'10:00'},before=JSON.stringify(plan);
  const html=f.MeetingView.html(model);assert.match(html,/<strong>未报周进展的商业确认事项<\/strong>/);assert.match(html,/本周尚未提交/);assert.equal(model.reports.length,0);assert.doesNotMatch(html,/另一专业不应展示|读取于|基准节点/);
  const date=new Date(period+'T00:00:00Z');date.setUTCMonth(date.getUTCMonth()-1);model.target.period=date.toISOString().slice(0,10);assert.doesNotMatch(f.MeetingView.html(model),/未报周进展的商业确认事项/);assert.equal(JSON.stringify(plan),before);

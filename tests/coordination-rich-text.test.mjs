@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
+import { applyTestMigrations, initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
 import { withIdentity } from '../server/database.mjs';
 import { createCoordinationTask, listCoordinationTasks } from '../server/coordination-tasks.mjs';
 import { resolveCompletionSource } from '../server/completion-sources.mjs';
@@ -80,10 +80,11 @@ test('migration keeps old coordination fingerprints, original rows, trigger iden
   const after = (await f.admin.query('SELECT to_jsonb(t)-\'rich_text\' AS data,rich_text FROM public.coordination_tasks t WHERE id=$1', [id])).rows[0];
   assert.deepEqual(after.rich_text, {}); assert.equal(after.data.what, what); assert.equal(after.data.author_name, '匿名发起人');
   assert.deepEqual((await f.admin.query("SELECT oid,proowner,proacl::text AS acl FROM pg_proc WHERE oid='app_private.guard_coordination_task()'::regprocedure")).rows, meta);
-  const source = await withIdentity(f.pool, owner.id, client => resolveCompletionSource(client, owner, sourceKey));
-  assert.equal(source.source_version, expected); assert.equal(source.rich_text, undefined); assert.equal(source.source_snapshot.rich_text, undefined);
   const grants = (await f.admin.query("SELECT has_table_privilege('app_runtime','public.coordination_tasks','SELECT') AS read,has_table_privilege('app_runtime','public.coordination_tasks','INSERT') AS create,has_table_privilege('app_runtime','public.coordination_tasks','UPDATE') AS edit,has_table_privilege('app_runtime','public.coordination_tasks','DELETE') AS remove")).rows[0];
   assert.deepEqual(grants, { read: true, create: true, edit: false, remove: false });
+  await applyTestMigrations(f.db, { after: 22 });
+  const source = await withIdentity(f.pool, owner.id, client => resolveCompletionSource(client, owner, sourceKey));
+  assert.equal(source.source_version, expected); assert.equal(source.rich_text, undefined); assert.equal(source.source_snapshot.rich_text, undefined);
 });
 
 test('coordination completion preview, initiator review, statistics and immutable history retain original source formatting', async t => {

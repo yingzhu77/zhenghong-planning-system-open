@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
+import {applyTestMigrations,initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
 import {seedDemo} from '../scripts/seed-demo.mjs';
 import {createUser} from '../scripts/create-user.mjs';
 import {executeDatabase,withIdentity} from '../server/database.mjs';
@@ -26,13 +26,15 @@ test('037 preserves legacy viewer scope and data, and is idempotent',async t=>{
  await admin.query("INSERT INTO app_private.auth_users(user_id,email,password_hash) VALUES('legacy-viewer','legacy@example.invalid','anonymous-not-for-login')");
  await admin.query("INSERT INTO public.profiles(user_id,name,role,status,management_viewer) VALUES('legacy-viewer','匿名旧查看人','viewer','approved',false)");
  const before=(await admin.query('SELECT id,name,project_type,reporting_professions FROM public.projects ORDER BY id')).rows;
- assert.equal((await managementRead(pool,{id:'legacy-viewer'},{view:'projects'})).projects.length,2);
+ const visibleBefore=await withManagementRead(pool,{id:'legacy-viewer'},client=>client.query('SELECT id FROM public.projects ORDER BY id'),{required:true});
+ assert.deepEqual(visibleBefore.rows.map(row=>row.id),['demo-com','demo-res']);
  const migration=await readFile(new URL('../db/037-project-scoped-viewers.sql',import.meta.url),'utf8');
  await db.exec('RESET ROLE');await db.exec(migration);await db.exec(migration);
  assert.deepEqual((await admin.query('SELECT id,name,project_type,reporting_professions FROM public.projects ORDER BY id')).rows,before);
- const legacy=await managementRead(pool,{id:'legacy-viewer'},{view:'projects'});
- assert.equal(legacy.read_scope,'all');assert.equal(legacy.projects.length,2);
  assert.equal((await admin.query("SELECT viewer_scope FROM public.profiles WHERE user_id='legacy-viewer'")).rows[0].viewer_scope,'all');
+ await applyTestMigrations(db,{after:37});
+ const legacy=await managementRead(pool,{id:'legacy-viewer'},{view:'projects'});
+ assert.equal(legacy.read_scope,'all');assert.deepEqual(legacy.projects.map(row=>row.id).sort(),visibleBefore.rows.map(row=>row.id));
 });
 
 test('restricted viewer reads assigned plans, linked weekly progress and archive, while writes and other projects are refused',async t=>{
@@ -137,6 +139,8 @@ test('actual login, read-only plan navigation and selecting a scoped viewer as c
   await expect(owner.locator('option[value="'+viewer.id+'"]')).toHaveCount(1);
   await owner.selectOption(viewer.id);
   await author.locator('[data-rich-editor-for="co_what_0"] .ql-editor').fill(text);
+  await expect(owner).toHaveValue(viewer.id);
+  await author.screenshot({path:path.join(artifacts,'scoped-coordination-recipient.png'),fullPage:true});
   const before=await page.request.post(url+'/api/management-read',{headers,data:{view:'coordination',project_id:'demo-com'}});
   assert.ok(!(await before.json()).data.rows.some(item=>item.what===text));
   const [submitted]=await Promise.all([
@@ -146,7 +150,6 @@ test('actual login, read-only plan navigation and selecting a scoped viewer as c
   assert.equal(submitted.status(),200,JSON.stringify((await submitted.json()).error));
   const [row]=(await f.admin.query("SELECT coord_items FROM public.reports WHERE project_id='demo-com' AND coord_items @> $1::jsonb",[JSON.stringify([{what:text}])])).rows;
   assert.equal(row.coord_items.find(item=>item.what===text).who_id,viewer.id);
-  await author.locator('main').screenshot({path:path.join(artifacts,'scoped-coordination-recipient.png')});
   await page.setViewportSize({width:1440,height:1000});await page.getByRole('button',{name:'事项管理',exact:true}).click();await page.getByRole('button',{name:'协调需求（只读）',exact:true}).click();
   await expect(page.locator('.management-reader')).toContainText('匿名浏览器跨部门协调事项');
   assert.deepEqual(errors,[]);

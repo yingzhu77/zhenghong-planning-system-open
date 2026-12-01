@@ -17,6 +17,7 @@ test('commercial form keeps a baseline-only core while real monthly feedback and
   const browser = await chromium.launch({channel:'msedge',headless:true});
   try {
     const page=await browser.newPage({viewport:{width:1600,height:1000}});
+    await page.clock.setFixedTime(new Date('2026-10-20T10:00:00+08:00'));
     await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<div id="root"></div><div id="toast"></div>'}));
     await page.goto('http://monthly-core.test/');
     await page.evaluate(()=>{

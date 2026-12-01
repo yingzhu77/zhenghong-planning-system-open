@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server/app.mjs';
 import { withIdentity } from '../server/database.mjs';
-import { initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
+import { applyTestMigrations, initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
 import { seedDemo } from '../scripts/seed-demo.mjs';
 import { hashTemporaryPassword } from '../server/password.mjs';
 
@@ -54,6 +54,7 @@ test('full self-host HTTP flow uses runtime RLS: login, reporting, revisions, le
   const migration = await readFile(new URL('../db/043-personnel-directory.sql', import.meta.url), 'utf8');
   await db.exec(migration);
   await db.exec(migration);
+  await applyTestMigrations(db, { after: 43 });
   const uploadDir = await mkdtemp(path.join(os.tmpdir(), 'zh-weekly-test-'));
   t.after(() => rm(uploadDir, { recursive: true, force: true }));
   const pool = testPool(db);

@@ -241,7 +241,7 @@ test('两个真实账号查看本周填报，双窗口冲突需明确更新预�
   const author={id:'reference-draft-author',email:'draft.author@example.invalid',password:runtime.account.password};
   await createUser(admin,{userId:author.id,email:author.email,password:author.password,name:'匿名成本填报人',role:'pm',line:'成本',projects:[project_id]});
   await confirmMonthlyPlan(runtime.pool,author,{project_id,line:'成本',month,items:[{source_id:'monthly-cost-check',mod:'成本',name:'复核工程清单',due:week}]});
-  await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,biz_line,is_key,standard) VALUES($1,'工程量核对节点',$2,$2,'成本',true,'按清单复核')",[project_id,week]);
+  await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,biz_line,is_key,standard) VALUES($1,'工程量核对节点',$2::date+6,$2::date+6,'成本',true,'按清单复核')",[project_id,week]);
   await admin.query("INSERT INTO public.reporter_tasks(id,project_id,owner_id,owner_name,created_by,title,what,due) VALUES('e1ac5741-6c70-49d5-8084-913b566811a7',$1,$2,'匿名成本填报人',$2,'成本安排','核实物料单价',$3)",[project_id,author.id,week]);
   const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());
   const authorContext=await browser.newContext(),writer=await authorContext.newPage(),reader=await browser.newPage();

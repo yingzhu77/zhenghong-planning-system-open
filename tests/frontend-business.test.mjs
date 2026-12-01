@@ -210,7 +210,7 @@ test('design department is available only in its commercial project and does not
 
 test('management department options and overview cards are scoped without moving the three original design reports',()=>{
   const f=fixture();f.S.profile.role='ops';f.S.projects=[{id:'hf',name:'匿名新部门项目',project_type:'com'},{id:'p1',name:'匿名其他商业',project_type:'com'}];f.S.members=[{user_id:'hf-owner',role:'pm',status:'approved',name:'匿名新项目提报人',biz_line:'建筑结构设计',project_id:'hf'},{user_id:'other-owner',role:'pm',status:'approved',name:'匿名其他项目提报人',biz_line:'机电设计',project_id:'p1'}];
-  const html=f.viewMembers(),memberRows=html.match(/<tr>[\s\S]*?<\/tr>/g);assert.match(memberRows.find(row=>row.includes('匿名新项目提报人')),/<option value="设计部"/);assert.doesNotMatch(memberRows.find(row=>row.includes('匿名其他项目提报人')),/<option value="设计部"/);
+  const html=f.viewMembers(),memberRows=html.match(/<tr data-directory-member="[^"]+">[\s\S]*?<\/tr>/g);assert.match(memberRows.find(row=>row.includes('匿名新项目提报人')),/<option value="设计部"/);assert.doesNotMatch(memberRows.find(row=>row.includes('匿名其他项目提报人')),/<option value="设计部"/);
   f.S.reports=['建筑结构设计','机电设计','精装设计'].map((line,index)=>({id:index+1,project_id:'hf',author_id:'old-'+index,author_name:'匿名原提报人',period:f.currentPeriod(),line,biz:{items:[{name:'原'+line+'事项'}]}}));const before=JSON.stringify(f.S.reports),overview=f.viewPresCom();
   assert.equal((overview.match(/data-module="设计部"/g)||[]).length,1);assert.match(overview,/商业 · 13 个专业模块/);assert.match(overview,/商业 · 12 个专业模块/);for(const line of ['建筑结构设计','机电设计','精装设计'])assert.match(overview,new RegExp('data-module="'+line+'"[\\s\\S]*?原'+line+'事项'));assert.equal(JSON.stringify(f.S.reports),before);
 });

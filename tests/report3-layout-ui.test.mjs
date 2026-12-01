@@ -72,7 +72,7 @@ test('personal reporting renders compact desktop and mobile tables, shared forma
         view: 'form', pmProject: 'p1', pmLine: '土建工程（东地块）', pmPeriod: '2026-10-19'});
       h.bindDraftAutosave(); await h.loadData(['milestones'], true); h.configureReporter(); await h.preparePM(); h.renderShell();
     });
-    await expect(page.locator('.report3-monthly-table thead th')).toHaveText(['模块', '事项', '完成时间', '当周进展']);
+    await expect(page.locator('.report3-monthly-table thead th')).toHaveText(['序号','模块','事项','计划完成时间','当周进展','实际完成时间']);
     const narrativeCells=page.locator('.report3-monthly-table td[data-label="事项"],.report3-monthly-table td[data-label="当周进展"]');
     await expect(narrativeCells).toHaveCount(2);
     assert.ok(await narrativeCells.evaluateAll(cells=>cells.every(cell=>getComputedStyle(cell).textAlign==='left')));
@@ -96,11 +96,12 @@ test('personal reporting renders compact desktop and mobile tables, shared forma
     await expect(page.locator('#baseline-core-summary')).not.toContainText('匿名已确认月计划事项');
     await expect(page.locator('#baseline-core-summary input, #baseline-core-summary textarea')).toHaveCount(0);
     const editor = page.locator('[data-rich-editor-for="bi_pg_0"] .ql-editor');
-    const formHeaders = page.locator('.report3-monthly-table th');
-    const originalWidths = await formHeaders.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));
+    const formTable = page.locator('.report3-monthly-table');
+    const columnWidth = name => formTable.getByRole('columnheader',{name,exact:true}).evaluate(node=>node.getBoundingClientRect().width);
+    const progressWidth = await columnWidth('当周进展'), dueWidth = await columnWidth('计划完成时间');
     await editor.fill('进展反馈与后续核对说明'.repeat(26));
-    await expect.poll(()=>formHeaders.nth(3).evaluate(node=>node.getBoundingClientRect().width)).toBeGreaterThan(originalWidths[3]+40);
-    assert.ok(Math.abs(await formHeaders.nth(2).evaluate(node=>node.getBoundingClientRect().width)-originalWidths[2])<2);
+    await expect.poll(()=>columnWidth('当周进展')).toBeGreaterThan(progressWidth+40);
+    assert.ok(Math.abs(await columnWidth('计划完成时间')-dueWidth)<2);
     assert.ok(await page.evaluate(()=>document.activeElement.matches('.ql-editor')));
     await editor.fill('第二部分新进展保持原来源'); await editor.press('Control+A');
     await page.getByRole('toolbar', {name: '所选文字格式'}).getByRole('button', {name: '加粗', exact: true}).click();

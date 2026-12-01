@@ -30,7 +30,7 @@ async function seed(admin,users=people){
     if(kind!=='ops')for(const pid of kind==='partial'?['zhx1','zhx2','xy7']:[...zh.members,...xy.members])await admin.query('INSERT INTO public.project_members(user_id,project_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[user.id,pid]);
   }
 }
-async function fixture(t,through=31){
+async function fixture(t,through){
   const db=await initializedDatabase({through});t.after(()=>db.close());const admin=testPool(db,null),pool=testPool(db);await seed(admin);return {db,admin,pool,users:people};
 }
 function confirmation(scope,line,targetMonth=month,extra={}){return {project_id:scope.anchor,report_scope_id:scope.id,line,month:targetMonth,
@@ -241,7 +241,7 @@ test('merged residential current month uses one commercial-style table through c
   const f=await browserRuntime(t),h=await browser(t,f),page=await h.login();await open(page,zh,'2026-10-19');
   await expect(page.locator('.monthly-next-plan')).toHaveCount(0);
   await expect(page.locator('.report3-monthly-table')).toHaveCount(1);
-  await expect(page.locator('.report3-monthly-table th')).toHaveText(['模块','事项','完成时间','当周进展']);
+  await expect(page.locator('.report3-monthly-table th')).toHaveText(['序号','项目','模块','事项','计划完成时间','当周进展','实际完成时间']);
   await editor(page,'bi_mod_0').fill('工程');await strong(editor(page,'bi_nm_0'),'住宅单表本月计划验收');await page.locator('#bi_due_0').fill('2026-10-25');await strong(editor(page,'bi_pg_0'),'确认月计划之前填写的本周进展');
   await page.getByRole('button',{name:'保存本机草稿',exact:true}).click();
   await page.getByRole('button',{name:'准备下月 2026-11',exact:true}).click();await editor(page,'monthly_next_name_0').fill('独立下月事项');

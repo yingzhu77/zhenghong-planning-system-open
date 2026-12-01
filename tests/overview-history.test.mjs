@@ -22,7 +22,9 @@ test('real manager overview shares the residential layout and switches historica
   const current=await report(runtime.scope.period,'本周住宅事项');
   const historical=await report(previous,'上周住宅事项');
   await report(earlier,'更早年份住宅事项');
-  await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,discipline,is_key) VALUES('empty-res','未填报项目的原基准节点',$1,NULL,true)",[runtime.scope.week]);
+  await admin.query(`INSERT INTO public.milestones(project_id,name,plan_date,discipline,is_key) VALUES
+    ('empty-res','未填报项目的原基准节点',$1::date + 6,NULL,true),
+    ('empty-res','滚动窗口开始前的节点',$1::date - 1,NULL,true)`,[runtime.scope.week]);
   await admin.query("UPDATE public.profiles SET role='ops' WHERE user_id=$1",[user.id]);
   const before=(await admin.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) AS snapshot FROM public.reports r')).rows[0].snapshot;
   const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());
@@ -46,6 +48,7 @@ test('real manager overview shares the residential layout and switches historica
   assert.ok(await narrativeCells.evaluateAll(cells=>cells.every(cell=>getComputedStyle(cell).textAlign==='left')));
   const empty=page.locator('[data-project-group="示例未填报住宅"]');
   await empty.locator('summary.overview-project-head').click();await expect(empty).toContainText('未填报项目的原基准节点');
+  await expect(empty).not.toContainText('滚动窗口开始前的节点');
   const unified=page.locator('[data-project-group="示例统一范围"]');
   for(const section of ['plans','coord','other']){
     const ordinaryTable=empty.locator('table[data-section="'+section+'"]'),unifiedTable=unified.locator('table[data-section="'+section+'"]');

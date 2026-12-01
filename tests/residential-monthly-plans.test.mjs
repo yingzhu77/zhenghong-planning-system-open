@@ -96,7 +96,8 @@ test('real residential forms, professional drafts, overview and linked projectio
  for(const id of [user.id,designer.id])await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES($1,'res-ui','pm')",[id]);
  const engineeringPlan=await confirmMonthlyPlan(runtime.pool,user,{project_id:'res-ui',line:'工程',month:runtime.scope.month,items:[{...item,due:runtime.scope.week}]});
  await confirmMonthlyPlan(runtime.pool,designer,{project_id:'res-ui',line:'设计',month:runtime.scope.month,items:[{...item,name:'匿名独立设计计划',mod:'设计',due:''}]});
- for(const [discipline,name] of [['工程','匿名工程核心节点'],['设计','匿名设计核心节点'],[null,'匿名未分配核心节点']])await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,is_key,discipline) VALUES('res-ui',$1,$2,$2,true,$3)",[name,runtime.scope.week,discipline]);
+ const {nodeDate}=(await admin.query("SELECT ((now() AT TIME ZONE 'Asia/Shanghai')::date+1)::text AS \"nodeDate\"")).rows[0];
+ for(const [discipline,name] of [['工程','匿名工程核心节点'],['设计','匿名设计核心节点'],[null,'匿名未分配核心节点']])await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,is_key,discipline) VALUES('res-ui',$1,$2,$2,true,$3)",[name,nodeDate,discipline]);
  const reportsBefore=(await admin.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) state FROM public.reports r')).rows[0].state;
  const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());await mkdir(artifacts,{recursive:true});
  const errors=[],pages=[];
