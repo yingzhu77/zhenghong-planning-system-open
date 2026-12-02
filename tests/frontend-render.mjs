@@ -204,13 +204,14 @@ function run(role, options = {}) {
         plan_date: SHANGHAI_TODAY.toISOString().slice(0,10), forecast_date: '2027-05-25', note: '商业基准原说明'}
     ]) : DB[table] || [];
     let insertedRows;
+    const filters=[];
     const obj = {
-      select() { return obj; }, eq() { return obj; }, order() { return obj; }, limit() { return obj; },
+      select() { return obj; }, eq(field,value) { filters.push([field,value]);return obj; }, order() { return obj; }, limit() { return obj; },
       insert(row) { writes.push({ table, operation: 'insert', row }); insertedRows = [{ user_id: uid, ...row }]; return obj; },
       update() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
       delete() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
       upsert() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
-      then(res) { return Promise.resolve({ data: insertedRows || rows, error: null }).then(res); }
+      then(res) { return Promise.resolve({ data: insertedRows || rows.filter(row=>filters.every(([field,value])=>row[field]===value)), error: null }).then(res); }
     };
     return obj;
   }
@@ -219,6 +220,15 @@ function run(role, options = {}) {
     localStorage: {getItem: key => drafts.get(key) || null, setItem: (key, value) => drafts.set(key, String(value)), removeItem: key => drafts.delete(key)},
     fetch: async (url, init) => {
       requests.push(url);
+      if (url==='/api/meeting-data/periods' || url==='/api/meeting-data/rows') {
+        const query=JSON.parse(init.body),ids=query.project_ids,windows=sandbox.PlanningWindows;
+        const canSee=row=>(!ids || ids.includes(row.project_id)) && (role!=='pzo' || DB.project_members.some(member=>member.user_id===uid && member.project_id===row.project_id));
+        const week=row=>windows.periodStart(row.scope_week || row.period,row.submitted_at);
+        const records=DB.reports.filter(row=>canSee(row) && row.submitted_at);
+        if(url.endsWith('/periods'))return {ok:true,json:async()=>({data:records.map(row=>({week:week(row),period:row.period}))})};
+        const selected=records.filter(row=>week(row)===query.week),plans=(DB.monthly_plans || []).filter(row=>canSee(row) && query.plan_months?.includes(row.plan_month.slice(0,7)));
+        return {ok:true,json:async()=>({data:{reports:selected,plans,summaries:[],professions:[]}})};
+      }
       if (url === '/api/project-people/list') {
         const projectId = JSON.parse(init.body).project_id;
         const people = DB.profiles.filter(person => person.status === 'approved' &&
@@ -253,7 +263,8 @@ function run(role, options = {}) {
         '/api/reporter-tasks/list': 'reporter_tasks', '/api/coordination-tasks/list': 'coordination_tasks', '/api/completions/list': 'completion_requests',
         '/api/report-attachments/list': 'report_attachments' };
       if (!tables[url]) throw new Error('Unexpected request in anonymous render fixture: ' + url);
-      return { ok: true, json: async () => ({ data: DB[tables[url]] || [], has_more: false, next_cursor: null }) };
+      const rows=DB[tables[url]] || [],pid=init.body && JSON.parse(init.body).project_id;
+      return { ok: true, json: async () => ({ data: pid?rows.filter(row=>row.project_id===pid):rows, has_more: false, next_cursor: null }) };
     },
     addEventListener() { }, removeEventListener() { },
     document,
@@ -301,6 +312,7 @@ function run(role, options = {}) {
   vm.runInContext(MONTHLY_SUMMARIES, sandbox, { filename: 'monthly-summaries.js' });
   vm.runInContext(PROJECT_PLAN_STATISTICS, sandbox, { filename: 'project-plan-statistics.js' });
   vm.runInContext(ADMIN_PLAN_OVERVIEW, sandbox, { filename: 'admin-plan-overview.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','web','overview-history.js'),'utf8'),sandbox,{filename:'overview-history.js'});
   if(options.richText)vm.runInContext(RICH_TEXT, sandbox, { filename: 'rich-text.js' });
   vm.runInContext(SRC, sandbox, { filename: 'app.js' });
   return new Promise((resolve, reject) => {

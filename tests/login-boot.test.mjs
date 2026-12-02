@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../web/login-boot.js', import.meta.url), 'utf8');
 function fixture(failures = {}) {
-  const names = ['planning-windows.js', 'report-scopes.js', 'baseline-core.js', 'app.js', 'overview-meetings.js', 'admin-plan-overview.js', 'admin-plan-overview.css', 'project-plan-statistics.js', 'project-plan-statistics.css', 'monthly-summaries.js', 'monthly-plans.js', 'completion-statistics.js', 'completion-statistics.css', 'completion-review.js', 'completion-review.css', 'report-attachments.js', 'report-attachments.css',
+  const names = ['planning-windows.js', 'report-scopes.js', 'baseline-core.js', 'app.js', 'overview-meetings.js', 'overview-history.js', 'monthly-summary-completions.js', 'meeting-view.js', 'admin-plan-overview.js', 'admin-plan-overview.css', 'project-plan-statistics.js', 'project-plan-statistics.css', 'monthly-summaries.js', 'monthly-plans.js', 'completion-statistics.js', 'completion-statistics.css', 'completion-review.js', 'completion-review.css', 'report-attachments.js', 'report-attachments.css',
     'reporter-tasks.js', 'reporter-tasks.css', 'reporter-workbench.css', 'reporter-archive.js', 'reporter-archive.css', 'project-knowledge.js', 'project-knowledge.css', 'admin-archive.js', 'admin-archive.css',
     'vendor/quill/quill.core.css', 'selection-format.css', 'vendor/quill/quill.js', 'rich-text.js', 'rich-editor.js', 'password-change.js', 'password-change.css', 'management-reader.js', 'management-reader.css'];
   const assets = Object.fromEntries(names.map(name => [name, '/assets/' + name])), downloads = [], removed = [], events = {};
@@ -83,10 +83,12 @@ test('overview meeting and statistics gates load only their requested assets and
   assert.equal(f.downloads.some(url => /completion-statistics/.test(url)), false);
   await Promise.all([f.boot.ensureStatistics(), f.boot.ensureStatistics()]);
   for (const name of ['completion-statistics.js', 'completion-statistics.css']) assert.equal(f.downloads.filter(url => url.endsWith('/' + name)).length, 1);
-  assert.equal(f.downloads.length, 10);
+  for (const name of ['overview-history.js','monthly-summary-completions.js','meeting-view.js'])
+    assert.equal(f.downloads.filter(url=>url.endsWith('/'+name)).length,1);
+  assert.equal(f.downloads.length, 13);
   await Promise.all([f.boot.ensureProjectPlanStatistics(),f.boot.ensureProjectPlanStatistics()]);
   for(const name of ['project-plan-statistics.js','project-plan-statistics.css'])assert.equal(f.downloads.filter(url=>url.endsWith('/'+name)).length,1);
-  assert.equal(f.downloads.length,12);
+  assert.equal(f.downloads.length,15);
 });
 
 test('management reading loads on demand and can retry without loading editing components', async () => {

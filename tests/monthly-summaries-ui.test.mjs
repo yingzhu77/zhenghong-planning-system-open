@@ -132,19 +132,18 @@ test('monthly meeting selects adjacent real months and reads complete confirmed 
   if(url==='/api/auth/session')data={session:{user:{id:'anonymous-admin'}}};
   if(query?.table==='profiles')data=[{role:'ops',status:'approved'}];
   if(query?.table==='projects')data=[{id:'project-a',name:'匿名商业',project_type:'com'}];
-  if(query?.table==='reports')data=[{id:'existing-week',project_id:'project-a',period:'2026-11-02',submitted_at:'2026-11-03T02:00:00Z',line:'设计部',author_id:'anonymous-owner',biz:{monthly_plan_id:'next-plan',items:[{name:'周报只含部分事项'}]}}];
-  if(url==='/api/monthly-plans/list')data=plans;
-  if(url.startsWith('/api/monthly-summaries?'))data=[summary({month:new URL(url,'https://anonymous.test').searchParams.get('month')})];
+  if(url==='/api/meeting-data/rows')data={reports:query.week?[{id:'existing-week',project_id:'project-a',period:'2026-11-02',submitted_at:'2026-11-03T02:00:00Z',line:'设计部',author_id:'anonymous-owner',biz:{monthly_plan_id:'next-plan',items:[{name:'周报只含部分事项'}]}}]:[],
+    plans:query.plan_months?plans:[],nodes:[],drawings:[],summaries:(query.summary_months || []).map(month=>summary({month}))};
   return {ok:true,json:async()=>({data})};
  };
  const model=await f.MeetingView.read('anonymous-admin',selection),before=JSON.stringify(model),html=f.MeetingView.html(model);
- assert.ok(requests.some(request=>request.url==='/api/monthly-summaries?month=2026-10'));assert.ok(requests.every(request=>!request.query?.operation || request.query.operation==='select'));
+ assert.ok(requests.some(request=>request.url==='/api/meeting-data/rows' && request.query.project_ids.includes('project-a') && request.query.summary_months?.includes('2026-10')));assert.ok(requests.every(request=>!request.query?.operation || request.query.operation==='select'));
  assert.match(html,/2026年10月工作总结/);assert.match(html,/2026年11月工作计划/);assert.match(html,/<strong>完整的十一月已确认计划<\/strong>/);
  assert.match(html,/data-label="模块" rowspan="2">材料<\/td>/);assert.match(html,/另一项十一月计划/);
  assert.equal((html.match(/<strong>完整的十一月已确认计划<\/strong>/g)||[]).length,1);assert.doesNotMatch(html,/不显示其他专业|不显示十二月计划|不显示部分授权范围|周报只含部分事项|读取于|基准节点/);assert.equal(JSON.stringify(model),before);
  const scoped={...plan,id:'scoped',report_scope_id:'merged-scope',scope_project_ids:['project-a','project-b'],items:[{project_id:'project-b',mod:'一期',name:'子项目乙的已确认事项',due:'2026-11-28'}]};const merged=f.MeetingView.html({...model,target:{...model.target,projectIds:['project-a','project-b']},projects:[...model.projects,{id:'project-b',name:'匿名二期'}],plans:[scoped]});assert.match(merged,/<caption>匿名二期<small>匿名提报人 · 设计部 · 月计划<\/small>/);assert.match(merged,/子项目乙的已确认事项/);
  const historical=f.MeetingView.html({...model,target:f.MeetingView.target({...selection,period:'2026-10-26',section:'all'}),reports:[]});assert.doesNotMatch(historical,/完整的十一月已确认计划/);
- await f.MeetingView.read('anonymous-admin',{...selection,summaryMonth:'2026-09'});assert.ok(requests.some(request=>request.url==='/api/monthly-summaries?month=2026-09'));
+ await f.MeetingView.read('anonymous-admin',{...selection,summaryMonth:'2026-09'});assert.ok(requests.some(request=>request.url==='/api/meeting-data/rows' && request.query.summary_months?.includes('2026-09')));
 });
 
 test('attention notices use unresolved source evidence and valid overdue dates without changing feedback or asserting completion',()=>{
