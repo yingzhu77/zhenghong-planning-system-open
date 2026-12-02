@@ -553,9 +553,9 @@ test('commercial and historical selection follow, failed reads retry and delayed
   await page.locator('#overviewPeriod').selectOption(f.runtime.scope.week);await page.locator('#overviewFilter').selectOption('meeting-a');
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   let fail=true;
-  await display.route('**/api/db',async route=>{
+  await display.route('**/api/meeting-data/rows',async route=>{
     const body=route.request().postDataJSON();
-    if(fail && body.table==='reports'){fail=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{message:'隔离读取失败'},data:null})});}
+    if(fail && body.week){fail=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{message:'隔离读取失败'},data:null})});}
     return route.continue();
   });
   assert.equal(new URL(display.url()).pathname, '/meeting-display.html');
@@ -564,27 +564,27 @@ test('commercial and historical selection follow, failed reads retry and delayed
   await expect(display.locator('#meeting-screen')).toContainText('隔离读取失败');
   await expect(display.locator('#meeting-screen')).not.toContainText('甲项目已确认事项');
   await page.locator('[data-meeting-reload]').click();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
-  await display.unroute('**/api/db');
+  await display.unroute('**/api/meeting-data/rows');
   let release,entered;const delayed=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
-  await display.route('**/api/db',async route=>{
+  await display.route('**/api/meeting-data/rows',async route=>{
     const body=route.request().postDataJSON();
-    if(body.table==='reports' && body.filters?.[0]?.value==='meeting-b'){entered();await gate;try{await route.continue();}catch{}}
+    if(body.week && body.project_ids?.[0]==='meeting-b'){entered();await gate;try{await route.continue();}catch{}}
     else await route.continue();
   });
   await page.locator('#overviewFilter').selectOption('meeting-b');await delayed;
   await page.locator('[data-meeting-toggle]').click();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
-  release();await display.unroute('**/api/db');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
+  release();await display.unroute('**/api/meeting-data/rows');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
   await page.locator('#overviewFilter').selectOption('meeting-a');await page.locator('[data-meeting-toggle]').click();
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   let releaseAgain,enteredAgain;const delayedAgain=new Promise(resolve=>enteredAgain=resolve),gateAgain=new Promise(resolve=>releaseAgain=resolve);
-  await display.route('**/api/db',async route=>{
+  await display.route('**/api/meeting-data/rows',async route=>{
     const body=route.request().postDataJSON();
-    if(body.table==='reports' && body.filters?.[0]?.value==='meeting-b'){enteredAgain();await gateAgain;try{await route.continue();}catch{}}
+    if(body.week && body.project_ids?.[0]==='meeting-b'){enteredAgain();await gateAgain;try{await route.continue();}catch{}}
     else await route.continue();
   });
   await page.locator('#overviewFilter').selectOption('meeting-b');await delayedAgain;
   await page.locator('#overviewFilter').selectOption('meeting-a');await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
-  releaseAgain();await display.unroute('**/api/db');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
+  releaseAgain();await display.unroute('**/api/meeting-data/rows');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
   await display.reload();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   await page.reload();await expect(display.locator('#meeting-screen')).toContainText(/投影已结束|管理员连接已断开/);
   assert.deepEqual(f.writes,[]);assert.deepEqual(f.errors,[]);

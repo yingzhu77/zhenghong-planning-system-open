@@ -3,6 +3,7 @@ import express from 'express';
 // Explicit read routes: new mutation endpoints stay closed on a frozen instance.
 const reads = new Set([
   '/auth/login', '/auth/logout', '/report-scopes/list', '/management-read',
+  '/meeting-data/periods', '/meeting-data/rows',
   '/reporter-tasks/list', '/project-people/list', '/coordination-tasks/list',
   '/monthly-plans/list', '/completions/list', '/completions/statistics',
   '/completions/preview', '/project-plan-statistics', '/milestone-feedback/list', '/report-attachments/list',

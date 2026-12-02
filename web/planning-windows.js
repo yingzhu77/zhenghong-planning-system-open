@@ -69,6 +69,10 @@
     candidates.sort(function (a, b) { return Math.abs(parse(a) - parse(ref)) - Math.abs(parse(b) - parse(ref)); });
     return candidates[0] || '';
   }
+  function planMonthForWeek(period, reference) {
+    var start = periodStart(period, reference);
+    return start ? addDays(start, 6).slice(0, 7) : '';
+  }
   function samePeriod(a, b, aReference, bReference) {
     var first = periodStart(a, aReference), second = periodStart(b, bReference);
     return !!first && first === second;
@@ -153,7 +157,7 @@
     return groups;
   }
   global.PlanningWindows = { todayShanghai: todayShanghai, addDays: addDays, monday: monday, addMonth: addMonth,
-    windowFor: windowFor, periodStart: periodStart, samePeriod: samePeriod, rollingReportWindow: rollingReportWindow, scopedMilestones: scopedMilestones,
+    windowFor: windowFor, periodStart: periodStart, planMonthForWeek: planMonthForWeek, samePeriod: samePeriod, rollingReportWindow: rollingReportWindow, scopedMilestones: scopedMilestones,
     scopeOf: scopeOf, hongfangMilestones: hongfangMilestones, hongfangStateText: hongfangStateText,
     nodeFromMilestone: nodeFromMilestone, prefillNodes: prefillNodes, groupProjects: groupProjects };
 })(window);

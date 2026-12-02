@@ -6,9 +6,9 @@
   function shiftMonth(month,amount){var parts=month.split('-').map(Number),index=parts[0]*12+parts[1]-1+amount;return String(Math.floor(index/12)).padStart(4,'0')+'-'+String(index%12+1).padStart(2,'0');}
   function months(selection) {
     var windows=global.PlanningWindows,start=windows.periodStart(selection.period);
-    var summary=selection.section==='monthly'
-      ?selection.summaryMonth || shiftMonth(windows.addDays(start,6).slice(0,7),-1)
-      :start.slice(0,7);
+    var plan=windows.planMonthForWeek(selection.period);
+    if (selection.section!=='monthly') return {summary:start.slice(0,7),plan:plan};
+    var summary=selection.summaryMonth || shiftMonth(plan,-1);
     return {summary:summary,plan:shiftMonth(summary,1)};
   }
   function reportWeek(report){return global.PlanningWindows.periodStart(report.scope_week || report.period,report.submitted_at);}
@@ -36,9 +36,10 @@
     if(!response.ok || result.error)throw new Error(result.error && result.error.message || '投影读取失败，请检查登录和网络。');
     return result.data;
   }
-  async function readSummaries(month,signal){
+  async function readSummaries(selection,month,signal){
     try{
-      var rows=await request('/api/monthly-summaries?month='+encodeURIComponent(month),undefined,signal);
+      var packet=await request('/api/meeting-data/rows',{project_ids:selection.projectIds,summary_months:[month],
+        line:selection.type==='com'?selection.line:''},signal),rows=packet.summaries;
       if(!Array.isArray(rows) || rows.some(function(row){return !row || row.month!==month || !Array.isArray(row.items);}))throw new Error('月度汇总返回范围不完整，请重新读取。');
       return {rows:rows};
     }catch(error){return {rows:[],error:error.message || '月度汇总读取失败，请重新读取。'};}
@@ -63,7 +64,26 @@
       return feedback;
     }catch(error){return {error:error.message || '节点反馈读取失败，请重新读取。'};}
   }
-  function select(table,pid,columns,signal){return request('/api/db',{table:table,operation:'select',columns:columns,filters:[{column:'project_id',value:pid}],limit:5000},signal);}
+  async function readFiles(reports,monthly,signal){
+    var owners=new Map(),attachments=[],error='';
+    function scope(row){return JSON.stringify([row.project_id,row.period,row.line,row.report_scope_id || '']);}
+    for(var report of reports)for(var id of Array.isArray(report.biz?.attachments)?report.biz.attachments:[]){
+      if(typeof id!=='string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id))continue;
+      if(!owners.has(id))owners.set(id,new Set());
+      owners.get(id).add(scope(report));
+    }
+    var ids=Array.from(owners.keys());
+    for(var start=0;start<ids.length;start+=200){
+      try{
+        var files=await request('/api/report-attachments/list',{ids:ids.slice(start,start+200)},signal);
+        for(var file of files)if(owners.get(file.id)?.has(scope(file)))attachments.push(file);
+      }catch(cause){
+        if(!monthly || cause.name==='AbortError')throw cause;
+        error='部分月内周报附件暂时无法读取，请刷新大屏。';
+      }
+    }
+    return {attachments:attachments,error:error};
+  }
   function selectedPlans(plans,projectIds){
     return (plans || []).filter(function(plan){
       return projectIds.includes(plan.project_id) && (!plan.report_scope_id
@@ -92,51 +112,39 @@
       return {target:selection,projects:projects,task:task,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
     }
     var selectedMonths=months(selection),monthly=selection.section==='monthly',week=global.PlanningWindows.periodStart(selection.period);
-    var summaryRead=['monthly','all','summaries'].includes(selection.section)?readSummaries(selectedMonths.summary,signal):{rows:[]};
+    var summaryRead=['monthly','all','summaries'].includes(selection.section)?readSummaries(selection,selectedMonths.summary,signal):{rows:[]};
     var draftsRead=monthly && access.operator?readMeetingDrafts(selection,selectedMonths.plan,signal):{rows:[]};
     var hongfangRead=projects.some(function(project){return project.id==='hf' && project.baseline_plan_enabled!==false;})
       ?readHongfang(selection,signal):null;
-    var bundles=await Promise.all(projects.map(async function(project){
-      var values=await Promise.all([
-        select('reports',project.id,'id,project_id,period,scope_week,line,author_id,author_name,submitted_at,updated_at,biz,coord_items,coord,change_text,dev_text,projection,impact,speed_items,effect_items,next_items,rich_text,report_scope_id,scope_project_ids',signal),
-        project.baseline_plan_enabled===false?[]:select('milestones',project.id,'id,project_id,name,plan_date,forecast_date,is_key,discipline,biz_line,done,sort_order,rich_text'+(project.id==='hf'?',level,owner_name':''),signal),
-        select('project_drawings',project.id,'id,project_id,kind,name,path,url',signal),
-        request('/api/monthly-plans/list',{project_id:project.id},signal),
-        selection.type==='res' && selection.line?request('/api/project-people/list',{project_id:project.id},signal):[]
-      ]);
-      if(values.some(function(rows){return rows.length>=5000;}))throw new Error('记录较多，请按项目缩小投影范围后重试。');
-      return {reports:values[0],nodes:values[1],drawings:values[2],plans:values[3],people:values[4]};
-    }));
-    var known=projects.map(function(project){return project.id;}),reports=bundles.flatMap(function(b){return b.reports;}).filter(function(report){
+    var showMedia=['all','media','monthly'].includes(selection.section);
+    var showNodes=['all','nodes','monthly'].includes(selection.section) && projects.some(function(p){return p.baseline_plan_enabled!==false;});
+    var known=projects.map(function(project){return project.id;});
+    var [packet,people]=await Promise.all([
+      request('/api/meeting-data/rows',{view:'projection',project_ids:known,week:week,report_months:monthly?[selectedMonths.summary,selectedMonths.plan]:[],
+        plan_months:monthly?[selectedMonths.summary,selectedMonths.plan]:[selectedMonths.plan],line:selection.type==='com'?selection.line:'',
+        include_nodes:showNodes,include_drawings:showMedia},signal),
+      selection.type==='res' && selection.line?Promise.all(known.map(function(pid){return request('/api/project-people/list',{project_id:pid},signal);})):[]]);
+    var reports=packet.reports.filter(function(report){
       return report.submitted_at && (selection.type==='res' || !selection.line || report.line===selection.line)
         && (reportWeek(report)===week || monthly && [selectedMonths.summary,selectedMonths.plan].includes(reportMonth(report)))
         && (!report.report_scope_id || Array.isArray(report.scope_project_ids) && report.scope_project_ids.includes(report.project_id)
           && report.scope_project_ids.every(function(pid){return known.includes(pid);}));
     });
-    var plans=selectedPlans(bundles.flatMap(function(bundle){return bundle.plans;}),known);
+    var plans=selectedPlans(packet.plans,known);
     reports.forEach(function(report){global.ZHRichText.attach(report);});
     if(selection.type==='res' && selection.line){
       if(!global.MonthlyPlans)throw new Error('专业展示组件读取失败，请重新打开投影。');
-      reports=global.MonthlyPlans.residentialReports(reports,selection.line,bundles.flatMap(function(bundle){return bundle.people;}),plans);
+      reports=global.MonthlyPlans.residentialReports(reports,selection.line,people.flat(),plans);
     }
     var monthlyReports=monthly?reports.filter(function(report){return [selectedMonths.summary,selectedMonths.plan].includes(reportMonth(report));}):[];
     reports=reports.filter(function(report){return reportWeek(report)===week;});
-    var attachments=[],attachmentError='';
-    await Promise.all((monthly?monthlyReports:reports).filter(function(report){return report.biz && Array.isArray(report.biz.attachments) && report.biz.attachments.length;}).map(async function(report){
-      try{
-        var files=await request('/api/report-attachments/list',{project_id:report.project_id,period:report.period,line:report.line,...(report.report_scope_id?{report_scope_id:report.report_scope_id}:{})},signal);
-        files.filter(function(file){return report.biz.attachments.includes(file.id);}).forEach(function(file){if(!attachments.some(function(old){return old.id===file.id;}))attachments.push(file);});
-      }catch(error){
-        if(!monthly || error.name==='AbortError')throw error;
-        attachmentError='部分月内周报附件暂时无法读取，请刷新大屏。';
-      }
-    }));
+    var media=showMedia?await readFiles(monthly?monthlyReports:reports,monthly,signal):{attachments:[],error:''};
     var summaries=await summaryRead,hongfangFeedback=await hongfangRead,drafts=await draftsRead;
     var operatorRequired=drafts.rows.length>0;
     await authorize(uid,selection,signal,operatorRequired);
     return {target:selection,projects:projects,reports:reports,plans:plans,monthlyReports:monthlyReports,
       monthlySummaries:summaries.rows,monthlySummaryError:summaries.error || '',meetingDrafts:drafts.rows,meetingDraftError:drafts.error || '',
-      operatorRequired:operatorRequired,hongfangFeedback:hongfangFeedback,nodes:bundles.flatMap(function(b){return b.nodes;}),drawings:bundles.flatMap(function(b){return b.drawings;}),attachments:attachments,attachmentError:attachmentError,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
+      operatorRequired:operatorRequired,hongfangFeedback:hongfangFeedback,nodes:packet.nodes || [],drawings:packet.drawings || [],attachments:media.attachments,attachmentError:media.error,readAt:new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
   }
   function rich(row,key,fallback){return global.ZHRichText.field(row,key,fallback || '');}
   function projectName(model,pid){var project=model.projects.find(function(p){return p.id===pid;});return project?project.name:pid;}
@@ -321,7 +329,7 @@
     var planReports=model.reports || [],selectedStart=global.PlanningWindows.periodStart(selection.period),selectedMonths=months(selection),monthly=selection.section==='monthly';
     if(!monthly && !model.task && model.plans && model.plans.length){
       if(!global.MonthlyPlans)throw new Error('月计划展示组件读取失败，请重新打开投影。');
-      var available=selectedPlans(model.plans,selection.projectIds),common={projectIds:selection.projectIds,line:selection.line,month:selectedStart.slice(0,7),
+      var available=selectedPlans(model.plans,selection.projectIds),common={projectIds:selection.projectIds,line:selection.line,month:selectedMonths.plan,
         includeUnsubmitted:selectedStart===global.PlanningWindows.periodStart(global.PlanningWindows.todayShanghai())};
       planReports=global.MonthlyPlans.projectReports(Object.assign({},common,{plans:available.filter(function(plan){return !plan.report_scope_id;}),reports:planReports}));
       var scopeIds=[...new Set(available.map(function(plan){return plan.report_scope_id;}).filter(Boolean))],seen=new Set();
@@ -342,7 +350,7 @@
       :summaryRows.length?(model.reports.length?'周报与月度汇总':'月度完成情况')
       :pendingPlans?(model.reports.length?'周报与月计划':'已确认月计划'):'已提交周报';
     var periodLabel=monthly?monthLabel(selectedMonths.summary)+'总结 · '+monthLabel(selectedMonths.plan)+'计划':selection.period;
-    if(!monthly && selection.type==='com')periodLabel=monthLabel(selectedMonths.summary)+' · '+periodLabel;
+    if(!monthly && selection.type==='com')periodLabel=monthLabel(selectedMonths.plan)+'计划 · '+periodLabel;
     var head='<header class="meeting-topic"><span class="meeting-eyebrow">'+esc(heading)+'</span><h1>'+esc(title)+'</h1><p>'+(model.task?'保存时间：'+esc(model.task.updated_at?new Date(model.task.updated_at).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'}):'未记录'):esc(periodLabel)+(selection.line?' · '+esc(selection.line==='__unassigned__'?'未归专业':selection.line):''))+'</p></header>';
     if(model.task){var task=model.task;return head+'<section class="meeting-section meeting-arrangement"><h2>'+esc(task.title || '领导工作安排')+'</h2><div class="meeting-arrangement-body">'+rich(task,'what')+'</div><dl><dt>提出领导</dt><dd>'+esc(task.proposer_name || '未记录')+'</dd><dt>责任人</dt><dd>'+esc(task.owner_name || '未记录')+'</dd><dt>完成时间</dt><dd>'+esc(task.due || '未设置')+'</dd></dl><p class="meeting-saved">已保存到系统，按原待办流程办理</p></section>';}
     var nodes=[];

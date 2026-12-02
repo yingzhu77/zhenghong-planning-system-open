@@ -40,6 +40,7 @@
 !/package.json
 !/scripts/backup.mjs
 !/scripts/check-source.mjs
+!/scripts/check-release.mjs
 !/scripts/create-user.mjs
 !/scripts/restore.mjs
 !/scripts/seed-demo.mjs
@@ -182,6 +183,7 @@
 !/web/project-plan-statistics.js
 !/web/project-plan-statistics.css
 !/web/admin-plan-overview.js
+!/web/overview-history.js
 !/web/admin-plan-overview.css
 !/tests/project-plan-statistics.test.mjs
 !/tests/project-plan-statistics-ui.test.mjs
@@ -252,6 +254,8 @@
 !/web/meeting-display.html
 !/web/meeting-mode.css
 !/tests/meeting-mode.test.mjs
+!/server/meeting-data.mjs
+!/tests/meeting-data.test.mjs
 !/server/report-lines.mjs
 !/db/026-residential-monthly-plans.sql
 !/tests/residential-monthly-plans.test.mjs
@@ -367,6 +371,8 @@
 !/tests/project-archive.test.mjs
 !/db/058-project-material-search.sql
 !/db/059-monthly-summary-completions.sql
+!/db/060-admin-import-diagnostics.sql
+!/server/admin-import-diagnostics.mjs
 !/server/project-material-search.mjs
 !/server/monthly-summary-completions.mjs
 !/web/project-material-search.js

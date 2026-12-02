@@ -13,13 +13,16 @@ test('two actual projection windows isolate profession choices and drafts, resto
       const url=new URL(req.url,'http://anonymous.test');
       function json(data,status=200){res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({data}));}
       if(url.pathname==='/api/auth/session')return json({session:{user:{id:'anonymous-admin'}}});
-      if(url.pathname==='/api/monthly-plans/list')return json([]);
-      if(url.pathname==='/api/monthly-summaries'){reads.push(url.pathname);return json([{id:'summary',project_id:'hf',month:url.searchParams.get('month'),line:'设计部',owner_name:'匿名提报人',items:[{source_id:'summary-item',mod:'设计',name:'独立月度事项',due:'2026-10-31',progress:'月度完成情况原文'}]}]);}
+      if(url.pathname==='/api/meeting-data/rows'){
+        let body='';for await(const part of req)body+=part;const query=JSON.parse(body);reads.push(url.pathname);
+        const summaries=query.summary_months?.length && query.project_ids.includes('hf')?[{id:'summary',project_id:'hf',month:query.summary_months[0],line:'设计部',owner_name:'匿名提报人',items:[{source_id:'summary-item',mod:'设计',name:'独立月度事项',due:'2026-10-31',progress:'月度完成情况原文'}]}]:[];
+        const reports=query.week?query.project_ids.flatMap(pid=>['机电工程','设计部','精装设计'].filter(line=>(pid==='hf'||line!=='设计部') && (!query.line || line===query.line)).map((line,index)=>({id:pid+'-'+index,project_id:pid,line,author_id:'anonymous-owner-'+index,author_name:'匿名提报人',period,submitted_at:period+'T01:00:00Z',biz:{items:[{name:pid+' '+line+'原月计划',mod:line,due:'2026-10-31',prog:'保留周进展原文'}]}}))):[];
+        return json({reports,plans:[],summaries,drawings:[],nodes:[]});
+      }
       if(url.pathname==='/api/db'){
         let body='';for await(const part of req)body+=part;const query=JSON.parse(body),pid=query.filters?.find(filter=>filter.column==='project_id' || filter.column==='id')?.value;reads.push(query.table);if(query.operation!=='select')writes.push(query);
         if(query.table==='profiles')return json([{user_id:'anonymous-admin',role:'ops',status:'approved'}]);
         if(query.table==='projects')return json(projects.filter(project=>project.id===pid));
-        if(query.table==='reports')return json(['机电工程','设计部','精装设计'].filter(line=>pid==='hf'||line!=='设计部').map((line,index)=>({id:pid+'-'+index,project_id:pid,line,author_id:'anonymous-owner-'+index,author_name:'匿名提报人',period,submitted_at:period+'T01:00:00Z',biz:{items:[{name:pid+' '+line+'原月计划',mod:line,due:'2026-10-31',prog:'保留周进展原文'}]}})));
         return json([]);
       }
       if(req.url==='/'){
@@ -67,5 +70,5 @@ test('two actual projection windows isolate profession choices and drafts, resto
   await page.evaluate(()=>{selection.target.projectIds=['other-com'];selection.target.line='机电工程';MeetingController.refresh();});await expect(display.locator('#meeting-screen')).toContainText('other-com 机电工程原月计划');await expect(display.locator('#meeting-profession option[value="设计部"]')).toHaveCount(0);
   await display.evaluate(()=>opener.postMessage({app:'planning-meeting-v1',id:location.hash.slice(1),type:'profession',line:'设计部'},location.origin));await expect(display.locator('#meeting-screen')).toContainText('other-com 机电工程原月计划');assert.equal(await page.evaluate(()=>selection.target.projectIds[0]),'other-com');
   await display.locator('#meeting-fullscreen').click();await expect.poll(()=>display.evaluate(()=>!!document.fullscreenElement)).toBe(true);await expect(display.locator('#meeting-screen')).toContainText('other-com 机电工程原月计划');await display.locator('#meeting-fullscreen').click();await expect.poll(()=>display.evaluate(()=>!!document.fullscreenElement)).toBe(false);
-  await display.setViewportSize({width:390,height:844});assert.equal(await display.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),true);await expect(display.locator('#meeting-fullscreen')).toBeVisible();await display.screenshot({path:path.join(artifacts,'profession-projection-mobile.png'),fullPage:true});assert.deepEqual(writes,[]);assert.ok(reads.includes('/api/monthly-summaries'));assert.deepEqual(errors,[]);
+  await display.setViewportSize({width:390,height:844});assert.equal(await display.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),true);await expect(display.locator('#meeting-fullscreen')).toBeVisible();await display.screenshot({path:path.join(artifacts,'profession-projection-mobile.png'),fullPage:true});assert.deepEqual(writes,[]);assert.ok(reads.includes('/api/meeting-data/rows'));assert.deepEqual(errors,[]);
 });

@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-const web=new URL('../web/',import.meta.url),period='2026-10-26';
+const web=new URL('../web/',import.meta.url),period='2026-10-19';
 const engineeringId='20000000-0000-4000-8000-000000000001',designId='20000000-0000-4000-8000-000000000002';
 const projects=[{id:'a',name:'匿名一期',project_type:'res'},{id:'b',name:'匿名二期',project_type:'res'}];
-const scope={id:'anonymous-month-scope',name:'匿名统一范围',anchor_project_id:'a',project_ids:['a','b'],effective_week:'2026-10-19'};
+const scope={id:'anonymous-month-scope',name:'匿名统一范围',anchor_project_id:'a',project_ids:['a','b'],effective_week:'2026-10-12'};
 const plain=value=>JSON.parse(JSON.stringify(value));
 class FixedDate extends Date {
-  constructor(...args){super(...(args.length?args:['2026-10-29T04:00:00Z']));}
-  static now(){return Date.parse('2026-10-29T04:00:00Z');}
+  constructor(...args){super(...(args.length?args:['2026-10-22T04:00:00Z']));}
+  static now(){return Date.parse('2026-10-22T04:00:00Z');}
 }
 function plans(){return [
   {id:engineeringId,project_id:'a',report_scope_id:scope.id,scope_project_ids:['a','b'],line:'工程',plan_month:'2026-10-01',confirmed_by:'engineer',confirmed_name:'匿名工程人',
@@ -22,7 +22,7 @@ function report(ids=[engineeringId,designId]){
   const rows=plans().filter(plan=>ids.includes(plan.id)).map(plan=>({...plan.items[0],monthly_plan_id:plan.id,prog:plan.line+'当周原进展'}));
   const fields={};rows.forEach((row,index)=>{if(row.monthly_plan_id===designId)fields['biz.items.'+index+'.prog']={ops:[{insert:'设计当周原进展',attributes:{bold:true}}]};});
   return {id:10,project_id:'a',report_scope_id:scope.id,scope_project_ids:['a','b'],line:'综合',author_id:'weekly-author',author_name:'原综合填报人',
-    period,submitted_at:'2026-10-27T04:00:00Z',biz:{monthly_plan_ids:ids,items:rows},rich_text:{v:1,fields}};
+    period,submitted_at:'2026-10-20T04:00:00Z',biz:{monthly_plan_ids:ids,items:rows},rich_text:{v:1,fields}};
 }
 function harness({line='',historical=false,reportingMode}={}){
   const h={console,Date:FixedDate};h.window=h;vm.createContext(h);
@@ -90,7 +90,7 @@ test('projection shows all scoped professional plans once while incomplete or hi
   assert.deepEqual(plain(input),before);
   const partial=h.MeetingView.html(model({selectedProjects:projects.slice(0,1)}));
   assert.doesNotMatch(partial,/工程确认事项|设计确认事项|另有 2 份/);
-  const historical=h.MeetingView.html(model({selectedPeriod:'2026-10-19'}));
+  const historical=h.MeetingView.html(model({selectedPeriod:'2026-10-12'}));
   assert.doesNotMatch(historical,/工程确认事项|设计确认事项|已确认月计划待填/);
 });
 
@@ -114,9 +114,12 @@ test('readonly projection loading uses complete plan membership and explicit pla
       assert.equal(body.operation,'select');
       const pid=body.filters.find(filter=>filter.column==='project_id' || filter.column==='id')?.value;
       data=body.table==='profiles'?[{user_id:'operator',role:'ops',status:'approved'}]:body.table==='projects'?projects.filter(project=>project.id===pid)
-        :body.table==='reports'&&pid==='a'?[source]:[];
-    } else if(url==='/api/monthly-plans/list')data=body.project_id==='a'?plans():[];
-    else if(/^\/api\/monthly-summaries\?month=\d{4}-\d{2}$/.test(url)){assert.equal(body,null);data=[];}
+        :[];
+    } else if(url==='/api/meeting-data/rows'){
+      assert.deepEqual(body.plan_months,['2026-10']);
+      assert.ok(body.week);
+      data={reports:[source],plans:plans(),summaries:[]};
+    }
     else if(url==='/api/project-people/list')data=[];
     else throw new Error('unexpected_projection_request');
     return {ok:true,json:async()=>({data:plain(data),error:null})};
@@ -125,7 +128,7 @@ test('readonly projection loading uses complete plan membership and explicit pla
   const loaded=await h.MeetingView.read('operator',selected,new AbortController().signal);
   assert.equal(loaded.reports.length,1);assert.equal(loaded.reports[0].biz.items.length,1);assert.equal(loaded.reports[0].biz.items[0].monthly_plan_id,designId);
   assert.equal(loaded.plans.length,2);assert.match(h.MeetingView.html(loaded),/设计当周原进展/);
-  assert.deepEqual(source,original);assert.ok(requests.every(request=>request.url==='/api/auth/session'||request.url==='/api/db'||/\/list$/.test(request.url)||/^\/api\/monthly-summaries\?month=\d{4}-\d{2}$/.test(request.url)&&request.body===null));
+  assert.deepEqual(source,original);assert.ok(requests.every(request=>request.url==='/api/auth/session'||request.url==='/api/db'||/\/list$/.test(request.url)||request.url==='/api/meeting-data/rows'));
   const partial=await h.MeetingView.read('operator',{...selected,projectIds:['a']},new AbortController().signal);
   assert.equal(partial.plans.length,0);assert.equal(partial.reports.length,0);
 });
@@ -163,7 +166,8 @@ test('one merged project overview retains every independently submitted professi
   assert.match(html,/工程 · 工程原作者/);assert.match(html,/设计 · 设计原作者/);
   assert.equal((html.match(/data-report-id="51"/g)||[]).length,1);
   assert.equal((html.match(/data-report-id="52"/g)||[]).length,1);
-  assert.match(html,/本期 2 份已提交填报/);assert.equal(calls[0].rows.length,2);
+  assert.match(html,/本期 2 份已提交填报/);
+  assert.deepEqual(calls.flatMap(call=>call.rows.map(row=>row.id)).sort(),[51,52]);
   assert.equal((html.match(/工程确认事项/g)||[]).length,1);
   assert.equal((html.match(/设计确认事项/g)||[]).length,1);
   assert.doesNotMatch(html,/共用一份综合报告/);assert.deepEqual(plain([engineer,designer]),before);
@@ -171,7 +175,7 @@ test('one merged project overview retains every independently submitted professi
 
 test('merged professional overview keeps legacy child reports available in a separate history reference',()=>{
   const {overview}=harness({reportingMode:'professional'}),old={id:60,project_id:'b',line:'综合',author_id:'old',author_name:'原地块作者',period,
-    submitted_at:'2026-10-27T00:00:00Z',biz:{items:[{mod:'原事项',name:'原地块已提交内容'}]}};
+    submitted_at:'2026-10-20T00:00:00Z',biz:{items:[{mod:'原事项',name:'原地块已提交内容'}]}};
   const before=plain(old),html=overview([old]);
   assert.match(html,/原分期报告 · 历史参考/);assert.match(html,/原地块已提交内容/);
   assert.match(html,/原地块作者/);assert.deepEqual(plain(old),before);

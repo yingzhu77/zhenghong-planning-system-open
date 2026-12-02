@@ -433,12 +433,14 @@ export function readAdminPlanWorkbook(buffer, options, limits = ADMIN_PLAN_IMPOR
         if (due && due.slice(0, 7) !== request.month) warnings.push({ code: 'due_outside_month', message: '完成时间不在所选月份，请核对' });
         const parsedRow = { month: request.month, mod, name: itemName, due, due_note, actual_due, actual_due_note, progress, progress_doc: { ops: progressOps }, reporter_hint: reporter?.text.trim() || '', line_hint: lineHint(sheetName, moduleCell?.text.trim() || ''),
           standard: standardCell?.text.trim() || '', name_doc: { ops: nameOps }, mod_doc: { ops: modOps }, source, warnings };
+        const ref = col => { const cell = physicalRef(grid, row, col); return cell ? sheetId + '!' + cell : null; };
+        parsedRow.source_refs = {name_cells:[ref(nameColumn)], standard_cells:headers.standard && standardCell?.text.trim() ? [ref(headers.standard)] : [],
+          mod_cells:[...new Set([headers.context && contextCell?.text.trim() ? ref(headers.context) : null, headers.mod && moduleCell?.text.trim() ? ref(headers.mod) : null].filter(Boolean))],
+          progress_cells:[feedback && ref(headers.progress),explanation && ref(headers.progressNote)].filter(Boolean),
+          due_cell:dueCell?.text.trim() ? ref(headers.due) : null,actual_due_cell:actualDueCell?.text.trim()?ref(headers.actualDue):null};
         if (evidence) {
           const region = evidence.regions.find(region => region.sheet_id === sheetId && row >= region.bounds.start_row && row <= region.bounds.end_row);
-          const ref = col => { const cell = physicalRef(grid, row, col); return cell ? sheetId + '!' + cell : null; };
-          Object.assign(parsedRow, { id: sheetId + ':r' + row, region_id: region.id, source_row: row,
-            source_refs: { name_cells: [ref(nameColumn)], standard_cells: headers.standard && standardCell?.text.trim() ? [ref(headers.standard)] : [],
-              mod_cells: [...new Set([headers.context && contextCell?.text.trim() ? ref(headers.context) : null, headers.mod && moduleCell?.text.trim() ? ref(headers.mod) : null].filter(Boolean))], progress_cells: [feedback && ref(headers.progress), explanation && ref(headers.progressNote)].filter(Boolean), due_cell: dueCell?.text.trim() ? ref(headers.due) : null, actual_due_cell:actualDueCell?.text.trim()?ref(headers.actualDue):null } });
+          Object.assign(parsedRow, { id: sheetId + ':r' + row, region_id: region.id, source_row: row });
           const visibleCells = new Set(region.cells.map(cell => cell.id));
           const refs = [...parsedRow.source_refs.name_cells, ...parsedRow.source_refs.standard_cells, ...parsedRow.source_refs.mod_cells, ...parsedRow.source_refs.progress_cells, parsedRow.source_refs.due_cell,parsedRow.source_refs.actual_due_cell].filter(Boolean);
           if (refs.some(id => !visibleCells.has(id))) fail('合并内容跨越月份或隐藏区域，请调整来源表后重新识别；已有计划未改变', 'admin_plan_evidence_boundary');

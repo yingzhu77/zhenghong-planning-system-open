@@ -669,7 +669,7 @@
     projects: [], reportScopes: [], milestones: [], reports: [], members: [], personnelDirectory: [], projectPersonnel: [], orgList: [], pms: [], businessModuleGrants: [], projectReportingGrants: [], versions: [],
     personnelAdminProjects: [],
     memberDirectoryUI: {search:'',selection:null,open:new Set()},
-    reviews: [], leaderNotes: [], coordinationTasks: [], monthlyPlans: [], monthlySummaries: [], monthlyUnmatchedItems: [], briefDrafts: {},
+    reviews: [], leaderNotes: [], coordinationTasks: [], monthlyPlans: [], monthlyUnmatchedItems: [], briefDrafts: {},
     /* 项目主数据：master=设计数据与经营指标 / phases=分期与销售套数 / drawings=项目图纸 */
     master: [], phases: [], drawings: [],
     /* 运营端「节点归属维护」的本地编辑缓冲：{ milestoneId: { line, owner_dept, owner_name, is_key } } */
@@ -1587,7 +1587,7 @@
       }
     });
     if(window.MonthlySummaryCompletions)window.MonthlySummaryCompletions.configure({
-      onConfirmed:function(){invalidateData(['completions']);}
+      user:S.uid,session:S.session,onConfirmed:function(){invalidateData(['completions']);}
     });
     if(window.MonthlyPlans)window.MonthlyPlans.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},toast:toast,canUseResidentialLine:canReportResidentialLine,
       canUseBusinessLine:canReportBizLine,
@@ -1608,6 +1608,7 @@
     if (window.ProjectPlanStatistics) window.ProjectPlanStatistics.configure({S:S,esc:esc,request:reporterRequest,
       render:function(){renderShell(true);},toast:toast});
     if(window.AdminPlanOverview)window.AdminPlanOverview.configure({S:S,esc:esc,disciplines:DISCIPLINES,currentPeriod:overviewPeriod,planMonth:overviewPlanMonth,isHistorical:overviewHistorical,
+      monthlyPlans:function(){return overviewSource('plans');},
       residentialGroups:overviewResidentialGroups,nodeHtml:overviewNodeHtml,planHtml:overviewPlanHtml,coordHtml:overviewCoordHtml,summaryHtml:overviewMonthlySummariesHtml,
       otherHtml:overviewOtherHtml,notesHtml:overviewNotesHtml,legacyHtml:overviewLegacyHtml,reportHistoryButton:reportHistoryButton,
       foldAttrs:overviewFoldAttrs,foldHint:overviewFoldHint,projectDetailButton:projectDetailButton,drawingHtml:overviewDrawingHtml,filesHtml:overviewReportFilesHtml,
@@ -1806,7 +1807,8 @@
     reporterTasks: ['@reporterTasks', '会议跟踪事项'],
     coordinationTasks: ['@coordinationTasks', '独立协调事项'],
     monthlyPlans: ['@monthlyPlans', '月度确认计划'],
-    monthlySummaries: ['@monthlySummaries', '月度完成情况汇总'],
+    overviewRows: ['@overviewRows', '项目当期周报与月计划'],
+    overviewDirectory: ['@overviewDirectory', '可查看周期'],
     projectPeople: ['@projectPeople', '项目协调人员'],
     businessModuleGrants: ['@businessModuleGrants', '附加商业专业授权'],
     nextCollaboration: ['@nextCollaboration', '提前开放的协同周'],
@@ -1818,6 +1820,7 @@
 
   function resetPageData() {
     if(window.MeetingController)window.MeetingController.stop();
+    window.MonthlySummaryCompletions?.reset();
     if(window.ReportReference)window.ReportReference.close();
     liveDraftWriters.forEach(function(writer){clearTimeout(writer.retry);clearTimeout(writer.scheduled);});
     liveDraftWriters.clear();
@@ -1869,9 +1872,9 @@
       board: ['members', 'pms', 'milestones', 'reports', 'reviews'],
       dual: ['members', 'pms', 'milestones', 'reports', 'reviews'],
       nodes: ['milestones', 'versions', 'nodeStatistics'], coord: ['reports','coordinationTasks','completions'],
-      pres: ['members', 'pms', 'milestones', 'reports', 'monthlyPlans', 'monthlySummaries', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
-      presCom: ['members', 'pms', 'milestones', 'reports', 'monthlyPlans', 'monthlySummaries', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
-      presPzo: ['members', 'pms', 'milestones', 'reports', 'monthlyPlans', 'monthlySummaries', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
+      pres: ['members', 'pms', 'milestones', 'overviewDirectory', 'overviewRows', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
+      presCom: ['members', 'pms', 'milestones', 'overviewDirectory', 'overviewRows', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
+      presPzo: ['members', 'pms', 'milestones', 'overviewDirectory', 'overviewRows', 'leaderNotes', 'reporterTasks', 'drawings', 'reportAttachments'],
       adminPlans: ['monthlyPlans'],
       master: ['milestones', 'master', 'phases', 'drawings'],
       lineAdm: ['milestones'], members: ['members', 'personnelDirectory', 'pms', 'businessModuleGrants','projectReportingGrants','projectArchiveGrants']
@@ -1895,7 +1898,7 @@
     if(keys.some(function(key){return ['milestones','completions','members','pms','projects'].indexOf(key)>=0;}))affected.push('nodeStatistics');
     if(keys.some(function(key){return ['reports','pms','projects'].indexOf(key)>=0;}))affected.push('reportScopes');
     if(keys.some(function(key){return ['members','pms','projects'].indexOf(key)>=0;}))affected.push('projectPeople');
-    if(keys.some(function(key){return ['members','pms','projects','monthlyPlans'].indexOf(key)>=0;}))affected.push('monthlySummaries');
+    if(keys.some(function(key){return ['members','pms','projects','reports','monthlyPlans','reportScopes'].includes(key);}))affected.push('overviewRows','overviewDirectory');
     if(keys.some(function(key){return ['members','pms','projects'].indexOf(key)>=0;}))affected.push('businessModuleGrants');
     affected.filter(function(key,i,all){return all.indexOf(key)===i;}).forEach(function (key) {
       var state = dataState[key] || (dataState[key] = { revision: 0 });
@@ -1904,11 +1907,14 @@
   }
   async function loadDataKey(key) {
     var state = dataState[key] || (dataState[key] = { revision: 0 });
+    var overviewIds = isManagerOverview() && ['overviewRows','milestones','drawings','leaderNotes','reporterTasks'].includes(key)
+      ? (overviewSelection()?.projects || []).map(function(p){return p.id;}) : null;
     var scope = key === 'reportAttachments' ? JSON.stringify(reportAttachmentScope())
       : key === 'completions' ? JSON.stringify([completionQuery(),completionSourceKeys()])
       : key === 'nextCollaboration' ? window.PlanningWindows?.periodStart(currentPeriod()) || ''
       : key === 'nodeStatistics' ? (S.view==='nodesCom'?'com':'res')
-      : key === 'monthlySummaries' ? overviewSummaryMonth()
+      : key === 'overviewRows' ? JSON.stringify([overviewIds || [],overviewPeriod(),overviewPlanMonth()])
+      : overviewIds ? JSON.stringify(overviewIds)
       : key === 'projectPeople' ? S.pmProject || (myProjects()[0] || {}).id || '' : '';
     if (state.scope !== scope) { state.scope = scope; state.ready = false; state.revision++; }
     if (state.ready) return;
@@ -1919,6 +1925,25 @@
         var spec = dataSources[key], result;
         try {
           if (key === 'reportScopes') result=await reporterRequest('/api/report-scopes/list',{});
+          else if(key==='overviewDirectory')result=isManagerOverview()?await reporterRequest('/api/meeting-data/periods',{}):{data:[]};
+          else if(key==='overviewRows'){
+            result=overviewIds?.length?await reporterRequest('/api/meeting-data/rows',{
+              project_ids:overviewIds,week:window.PlanningWindows.periodStart(overviewPeriod()),plan_months:[overviewPlanMonth()],
+              include_professions:!isCom(overviewIds[0])
+            }):{data:{reports:[],plans:[]}};
+            if(!result.error){
+              if(!Array.isArray(result.data?.reports) || !Array.isArray(result.data?.plans))throw new Error('项目当期数据返回不完整，请刷新重试');
+              attachRich(result.data.reports);
+            }
+          }
+          else if(overviewIds){
+            var parts=await Promise.all(overviewIds.map(function(pid){
+              if(key==='reporterTasks')return reporterRequest('/api/reporter-tasks/list',{project_id:pid});
+              var query=db.from(spec[0]).select('*').eq('project_id',pid);
+              return spec[2]?query.order(spec[2],{ascending:spec[3]!==false}):query;
+            }));
+            result=parts.find(function(part){return part.error;}) || {data:parts.flatMap(function(part){return part.data || [];})};
+          }
           else if (key === 'reporterTasks') result = S.profile && ['pm','ops','president','pzo'].indexOf(S.profile.role)>=0 ? await reporterRequest('/api/reporter-tasks/list', {}) : {data: []};
           else if(key==='coordinationTasks')result=await reporterRequest('/api/coordination-tasks/list',{});
           else if(key==='monthlyPlans')result=await reporterRequest('/api/monthly-plans/list',{});
@@ -1938,11 +1963,6 @@
             ? await reporterRequest('/api/weekly-collaboration/next-week',{}) : {data:null};
           else if(key==='personnelDirectory')result=await reporterRequest('/api/personnel-directory');
           else if(key==='projectPersonnel')result=await reporterRequest('/api/project-personnel');
-          else if(key==='monthlySummaries'){
-            if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(scope))throw new Error('查看月份无法确定，请重新选择周期');
-            result=await reporterRequest('/api/monthly-summaries?month='+encodeURIComponent(scope));
-            if(result && !result.error && (!Array.isArray(result.data) || result.data.some(function(row){return !row || row.month!==scope || !Array.isArray(row.items);})))throw new Error('月度汇总返回范围不完整，请刷新重试');
-          }
           else if(key==='nodeStatistics'){
             result=await reporterRequest('/api/project-plan-statistics',{kind:scope,date_mode:'all',key_only:false});
             if(!result)throw new Error('节点有效审核状态读取失败，请刷新重试');
@@ -1962,7 +1982,10 @@
         } catch (error) { result = { error: { message: error && error.message || '读取异常' } }; }
         if (epoch !== dataEpoch || revision !== state.revision) return;
         state.error = result && result.error ? result.error.message || '读取失败' : null;
-        if (state.error) return;
+        if (state.error) {
+          if (overviewIds || key==='overviewDirectory' || key==='reportAttachments') S[key]=[];
+          return;
+        }
         S[key] = result.data || [];
         if(key==='completions'){S.completionMeta=result.meta || {};S.completionQueueIds=result.queueIds || [];}
         if (key === 'orgList') S[key] = S[key].map(function (item) {
@@ -1991,9 +2014,14 @@
       .map(function (key) { return dataSources[key][1] + '：' + dataState[key].error; });
     return !keys.some(function (key) { return dataState[key] && dataState[key].error; });
   }
-  function loadPageData(force) {
+  async function loadPageData(force) {
+    var keys=pageDataKeys();
     if (force && !isManagementReadView(S.view) && !isProjectArchiveView(S.view) && !(S.profile && S.profile.role==='viewer')) invalidateData(Object.keys(dataState));
-    return loadData(pageDataKeys());
+    if(isManagerOverview()){
+      var epoch=dataEpoch, navigation=pageNavigation;
+      if(!await loadData(['projects','reportScopes','pms']) || epoch!==dataEpoch || navigation!==pageNavigation || !isManagerOverview())return false;
+    }
+    return loadData(keys);
   }
   async function showPage(prepare, force, transition) {
     var navigation = ++pageNavigation, epoch = dataEpoch, materials=isProjectArchiveView(S.view) || isProjectPlanView(S.view);
@@ -4084,8 +4112,7 @@
   }
   function overviewPeriod() { return S.overviewUI.period || currentPeriod(); }
   function overviewPlanMonth() {
-    var windows=window.PlanningWindows, start=windows && windows.periodStart(overviewPeriod());
-    return start ? windows.addDays(start,6).slice(0,7) : '';
+    return window.PlanningWindows?.planMonthForWeek(overviewPeriod()) || '';
   }
   function overviewHistorical() {
     return !!(window.PlanningWindows && !window.PlanningWindows.samePeriod(overviewPeriod(),currentPeriod()));
@@ -4094,16 +4121,22 @@
     var choices=new Map(), windows=window.PlanningWindows;
     function add(period,reference){var start=windows?windows.periodStart(period,reference):period;if(start && !choices.has(start))choices.set(start,period);}
     add(currentPeriod());
-    (S.reports || []).forEach(function(report){add(report.period,report.submitted_at || report.created_at);});
+    if(dataState.overviewDirectory){
+      (S.overviewDirectory || []).forEach(function(entry){if(entry.week && !choices.has(entry.week))choices.set(entry.week,entry.period || entry.week);});
+    }else (S.reports || []).forEach(function(report){add(report.period,report.submitted_at || report.created_at);});
     var start=windows && windows.periodStart(currentPeriod());
     if(start)for(var i=1;i<=12;i++){var week=windows.addDays(start,-i*7);add(week);}
     return Array.from(choices,function(entry){return {id:entry[0],label:entry[1]===entry[0]?entry[0]+' 起':entry[1]+' · '+entry[0]};}).sort(function(a,b){return b.id.localeCompare(a.id);});
   }
+  function overviewSource(kind) {
+    if(!isManagerOverview() || !dataState.overviewRows)return (kind==='plans'?S.monthlyPlans:S.reports) || [];
+    return dataState.overviewRows.ready && S.overviewRows?.[kind] || [];
+  }
   function overviewReports(commercial) {
-    var reports=(S.reports || []).filter(function(r){
+    var reports=overviewSource('reports').filter(function(r){
       return isCom(r.project_id)===commercial && (window.PlanningWindows?window.PlanningWindows.samePeriod(r.scope_week || r.period,overviewPeriod(),r.submitted_at || r.created_at):r.period===overviewPeriod());
     }).sort(function(a,b){return String(a.author_name || '').localeCompare(String(b.author_name || ''),'zh-CN') || Number(a.id)-Number(b.id);});
-    return !commercial && window.MonthlyPlans?window.MonthlyPlans.residentialReports(reports,S.overviewUI.discipline,S.members,S.monthlyPlans):reports;
+    return !commercial && window.MonthlyPlans?window.MonthlyPlans.residentialReports(reports,S.overviewUI.discipline,S.members,overviewSource('plans')):reports;
   }
   function overviewEmpty(text) { return '<span class="overview-empty">'+esc(text || '本期未填写')+'</span>'; }
   function overviewList(rows, renderRow, empty) {
@@ -4148,11 +4181,11 @@
       var month=overviewPlanMonth();
       var selectedScope=scopeOptions && !Array.isArray(scopeOptions)?scopeOptions:null;
       var matchingReports=reports.filter(function(report){
-        var biz=report.biz || {},plan=(S.monthlyPlans || []).find(function(row){return row.id===biz.monthly_plan_id;});
+        var biz=report.biz || {},plan=overviewSource('plans').find(function(row){return row.id===biz.monthly_plan_id;});
         var savedMonth=biz.monthly_plan_month || plan?.plan_month || window.PlanningWindows.periodStart(report.scope_week || report.period,report.submitted_at || report.created_at);
         return String(savedMonth || '').slice(0,7)===month;
       });
-      reports=window.MonthlyPlans.projectReports({plans:S.monthlyPlans,reports:matchingReports,projectIds:selectedScope?selectedScope.projectIds:[_pid],
+      reports=window.MonthlyPlans.projectReports({plans:overviewSource('plans'),reports:matchingReports,projectIds:selectedScope?selectedScope.projectIds:[_pid],
         scope_id:selectedScope && selectedScope.scope_id,line:selectedScope?selectedScope.line:commercial?_line:S.overviewUI.discipline,month:month,includeUnsubmitted:!overviewHistorical()});
     }
     if(selectedScope && !selectedScope.scope_id)reports.sort(function(a,b){return selectedScope.projectIds.indexOf(a.project_id)-selectedScope.projectIds.indexOf(b.project_id);});
@@ -4442,7 +4475,7 @@
     var key=overviewFoldKey(kind,pid,line),open=S.overviewUI.open;
     if(!Object.prototype.hasOwnProperty.call(open,key))open[key]=!!initial;
     return ' data-overview-fold="'+esc(key)+'"'+(open[key]?' open':'')
-      +' ontoggle="'+esc('App.overviewToggle('+JSON.stringify(key)+',this.open)')+'"';
+      +' ontoggle="'+esc('App.overviewToggle('+JSON.stringify(key)+',this.open,this)')+'"';
   }
   function overviewFoldHint() { return '<span class="overview-fold-hint" aria-hidden="true"><span class="when-closed">展开</span><span class="when-open">收起</span></span>'; }
   function overviewFilterHtml() {
@@ -4461,8 +4494,9 @@
     var ids=group?group.projects.map(function(project){return project.id;}):[];
     var lines=[];
     function add(line){if(line && line!=='综合' && line!=='综合 / 未指定专业' && line!=='__unassigned__' && lines.indexOf(line)<0)lines.push(line);}
-    ids.forEach(function(pid){Object.keys(overviewResidentialGroups(pid,S.reports.filter(function(r){return r.project_id===pid;}))).concat(projectReportingLines(pid)).forEach(add);});
-    (S.monthlyPlans || []).forEach(function(plan){if(ids.indexOf(plan.project_id)>=0)add(plan.line);});
+    ids.forEach(function(pid){Object.keys(overviewResidentialGroups(pid,overviewSource('reports').filter(function(r){return r.project_id===pid;}))).concat(projectReportingLines(pid)).forEach(add);});
+    overviewSource('plans').forEach(function(plan){if(ids.indexOf(plan.project_id)>=0)add(plan.line);});
+    if(dataState.overviewRows?.ready)(S.overviewRows.professions || []).forEach(add);
     lines.sort(function(a,b){var ai=DISCIPLINES.indexOf(a),bi=DISCIPLINES.indexOf(b);return (ai<0?999:ai)-(bi<0?999:bi) || a.localeCompare(b,'zh-CN');});
     return lines.concat('__unassigned__');
   }
@@ -4522,6 +4556,7 @@
       +notes+'</div><div class="overview-side-stack">'+overviewDrawingHtml(p.id)+overviewReportFilesHtml(rows,commercial)+'</div></div>')+'</details>';
   }
   function viewPlanOverview() {
+    if(['projects','pms','reportScopes','overviewRows'].some(function(key){return dataState[key]?.error;}))return '';
     var group=overviewSelection();
     if(!group)return '<div class="card empty">暂无可查看的项目。</div>';
     var commercial=!!group.commercial,list=group.projects,reports=overviewSelectedReports(group);
@@ -4546,32 +4581,25 @@
     var previous=new Date(planMonth+'-01T00:00:00Z');previous.setUTCMonth(previous.getUTCMonth()-1);
     return previous.toISOString().slice(0,7);
   }
-  function overviewMonthlySummariesHtml(projects,commercial){
-    var state=dataState.monthlySummaries,month=overviewSummaryMonth();
-    if(!state && !window.MonthlySummaries)return '';
-    var options={projects:projects,projectIds:projects.map(function(project){return project.id;}),month:month,line:commercial?S.overviewUI.line:S.overviewUI.discipline,overview:true};
-    var selected=state && state.ready && !state.error && state.scope===month && window.MonthlySummaries?
-      window.MonthlySummaries.select(S.monthlySummaries,options):[];
-    var mayReview=S.profile?.role==='ops' && S.profile.status==='approved' && !!window.MonthlySummaryCompletions;
-    var content=state && state.error?'<p class="notice err" role="alert">月度汇总读取失败：'+esc(state.error)+'</p>'
-      : !state || !state.ready || state.scope!==month?'<p class="muted" role="status">正在读取所选月份的月度汇总…</p>'
-      : !window.MonthlySummaries?'<p class="notice err" role="alert">月度汇总组件未加载，请刷新重试。</p>'
-      : selected.map(function(summary){
-        return window.MonthlySummaries.html([summary],options)+(mayReview?
-          '<button type="button" class="btn sm" aria-expanded="false" data-summary-id="'+esc(summary.id)+'" onclick="MonthlySummaryCompletions.toggle(this)">核对并办理月度销项</button><div hidden></div>':'');
-      }).join('');
-    if (state?.ready && state.scope===month) {
-      content+=window.MeetingView?.historicalSummaryHtml?.({
-        projects:projects,month:month,line:options.line,commercial:commercial,summaries:selected,
-        reports:dataState.reports?.ready?S.reports:[], plans:dataState.monthlyPlans?.ready?S.monthlyPlans:[], people:S.members
-      }) || '';
-      if(dataState.reports?.error || dataState.monthlyPlans?.error)
-        content+='<p class="notice err" role="alert">部分历史周报或确认计划读取失败，请刷新重试。</p>';
-    }
-    if(!content)content='<p class="muted">该项目及专业在所选月份没有月度汇总、已提交周报或已确认事项。</p>';
-    return '<details class="card monthly-summary-section" data-summary-month="'+esc(month)+'"'+overviewFoldAttrs('monthly-summary',JSON.stringify(options.projectIds.slice().sort()),'',false)+'>'+
-      '<summary>月度完成情况 · '+esc(month)+'</summary><div class="cardbody">'+
-      '<label class="monthly-summary-picker">完成汇总月份 <input type="month" value="'+esc(month)+'" onchange="App.overviewSummarySelect(this.value)"></label>'+content+'</div></details>';
+  function overviewSummaryOptions(projects,commercial) {
+    var ids=projects.map(function(project){return project.id;}),line=commercial?S.overviewUI.line:S.overviewUI.discipline;
+    return {projects:projects,projectIds:ids,month:overviewSummaryMonth(),context:JSON.stringify([ids,line,overviewPlanMonth()]),
+      line:line,people:S.members,commercial:commercial,overview:true,escape:esc,
+      mayReview:S.profile?.role==='ops' && S.profile.status==='approved' && !!window.MonthlySummaryCompletions};
+  }
+  function overviewMonthlySummariesHtml(projects,commercial) {
+    if (!window.OverviewHistory) return '';
+    var options=overviewSummaryOptions(projects,commercial);
+    return window.OverviewHistory.html(options,overviewFoldAttrs('monthly-summary',JSON.stringify(options.projectIds.slice().sort()),'',false));
+  }
+  function loadOverviewSummary(section) {
+    var group=overviewSelection();
+    if (!section || !isManagerOverview() || !group || !window.OverviewHistory) return;
+    var epoch=dataEpoch,navigation=pageNavigation,options=overviewSummaryOptions(group.projects,group.commercial);
+    if (section.dataset.historyContext!==options.context) return;
+    return window.OverviewHistory.load(section,options,reporterRequest,function(){
+      return epoch===dataEpoch && navigation===pageNavigation && isManagerOverview();
+    });
   }
 
   /* ============ 我的条线（专业条线视图） ============ */
@@ -5628,17 +5656,21 @@
       document.querySelectorAll('.planning-nav-group.is-open').forEach(function(el){el.classList.remove('is-open');var trigger=el.querySelector('.planning-primary-trigger');if(trigger)trigger.setAttribute('aria-expanded','false');});
       parent.classList.toggle('is-open',open);button.setAttribute('aria-expanded',String(open));
     },
-    overviewToggle:function(key,open){
-      if(!isManagerOverview() || !Object.prototype.hasOwnProperty.call(S.overviewUI.open,key))return;
+    overviewToggle:function(key,open,section){
+      if(!isManagerOverview() || section && !section.isConnected || !Object.prototype.hasOwnProperty.call(S.overviewUI.open,key))return;
       S.overviewUI.open[key]=!!open;
+      if (section?.hasAttribute('data-summary-month')) {
+        if (open) return loadOverviewSummary(section);
+        window.OverviewHistory?.close(section);
+      }
     },
-    overviewSummarySelect:function(month){
+    overviewSummarySelect:function(month,section){
       if (!isManagerOverview() || month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
-      captureBriefDrafts();
-      if(window.OverviewMeetings)window.OverviewMeetings.capture(true);
+      var group=overviewSelection();
+      if (!section?.isConnected || !section.open || !group || section.dataset.historyContext!==overviewSummaryOptions(group.projects,group.commercial).context) return;
       if(!S.overviewUI.summaryMonths)S.overviewUI.summaryMonths={};
       S.overviewUI.summaryMonths[overviewSummarySelectionKey()]=month;
-      return showPage(false);
+      return loadOverviewSummary(section);
     },
     overviewFilter:function(value){
       if(!isManagerOverview())return;
@@ -5725,7 +5757,7 @@
     },
     showReportHistory: async function (id) {
       var requestToken={};S.reportHistoryRequest=requestToken;
-      var report = S.reports.filter(function (r) { return String(r.id) === String(id); })[0];
+      var report = (isManagerOverview()?overviewSource('reports'):S.reports).find(function (r) { return String(r.id) === String(id); });
       if (!report) return toast('未找到该填报记录，请刷新数据后重试', 'err');
       var uid=S.uid,session=S.session,epoch=dataEpoch,navigation=pageNavigation,keys=[];
       completionReportKeys([report],function(key){if(keys.indexOf(key)<0)keys.push(key);},false);

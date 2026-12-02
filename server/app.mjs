@@ -9,7 +9,9 @@ import { listProjectLibrary, setLibraryPassword, unlockProjectLibrary, uploadPro
 import { listArchiveProjects, listProjectArchive, reviewProjectArchive, listArchiveGrants, saveArchiveGrant, loadProjectArchiveFile } from './project-archive.mjs';
 import { searchProjectMaterials } from './project-material-search.mjs';
 import { listCoordinationTasks } from './coordination-tasks.mjs';
+import { meetingPeriods, meetingRows } from './meeting-data.mjs';
 import { listMonthlyPlans, listMonthlyMeetingDrafts, confirmMonthlyPlan, withdrawMonthlyPlan } from './monthly-plans.mjs';
+import {readImportDiagnostics,recordImportFailure,recordImportPreview} from './admin-import-diagnostics.mjs';
 import {listAdminPlanBatches,withdrawAdminPlanBatch} from './admin-plan-batches.mjs';
 import { assertAdminPlanOperator, getAdminPlanContext, previewAdminPlanRows, saveAdminMonthlyPlans } from './admin-monthly-plans.mjs';
 import { ADMIN_PLAN_IMPORT_LIMITS, parseAdminPlanImport, parseAdminPlanEvidence, parseAdminPlanWorkbookBundle } from './admin-plan-import.mjs';
@@ -88,6 +90,11 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   const auth = createAuth({ pool, config });
   const weeklyCollaboration = createWeeklyCollaboration(pool);
   app.use('/api/auth', auth.router);
+  for (const [path,read] of [['periods',meetingPeriods],['rows',meetingRows]]) {
+    app.post('/api/meeting-data/'+path,auth.requireUser,express.json({limit:'64kb'}),asyncRoute(async(req,res)=>{
+      res.json({data:await read(pool,req.user,req.body,{uploadDir}),error:null});
+    }));
+  }
   for (const [route, handler] of [['load', loadPlanningAIMemory], ['conversation', savePlanningAIConversation], ['preference', savePlanningAIPreference]]) {
     app.post('/api/planning-ai/memory/' + route, auth.requireUser, express.json({limit:'256kb'}), asyncRoute(async(req,res)=>{
       res.json({data:await handler(pool,req.user,req.body),error:null});
@@ -198,6 +205,9 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   app.get('/api/admin-plans/context', auth.requireUser, adminPlanOperator, asyncRoute(async (req, res) => {
     res.json({ data: await getAdminPlanContext(pool, req.user, req.query), error: null });
   }));
+  app.get('/api/admin-plans/import-diagnostics', auth.requireUser, adminPlanOperator, asyncRoute(async (req,res) => {
+    res.set('Cache-Control','no-store').json({data:await readImportDiagnostics(pool,req.user,req.query),error:null});
+  }));
   app.get('/api/admin-plans/batches', auth.requireUser, adminPlanOperator, asyncRoute(async (req, res) => {
     res.json({data:await listAdminPlanBatches(pool,req.user,req.query),error:null});
   }));
@@ -263,21 +273,34 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
       try {
         if(Object.keys(req.query).some(key=>!['project_id','report_scope_id','month','include_next','name'].includes(key)) || req.query.include_next!==undefined && req.query.include_next!=='1')throw new HttpError(400,'导入月份范围不正确','admin_plan_import_month');
         const parse=req.query.include_next==='1'?parseAdminPlanWorkbookBundle:parseAdminPlanImport;
-        const parsed = await parse(req.body, { month: req.query.month, ...(req.query.name===undefined?{}:{name:req.query.name}), signal: controller.signal });
+        let name=req.query.name;
+        try { if(req.get('X-Import-Name'))name=decodeURIComponent(req.get('X-Import-Name')); }
+        catch {throw new HttpError(400,'文件名格式不正确','admin_plan_import_type');}
+        const started=Date.now();
+        let parsed,parseError;
+        try { parsed=await parse(req.body, {month:req.query.month,...(name===undefined?{}:{name}),signal:controller.signal}); }
+        catch (error) {parseError=error;}
         if (controller.signal.aborted) return;
         delete req._zhSessionPromise;
         if (!await auth.getSession(req, res) || req.user.id !== userId || req.sessionTokenHash !== sessionHash)
           throw new HttpError(401, '会话已失效，请重新登录', 'admin_plan_session_expired');
         if (req.user.must_change_password) throw new HttpError(403, '首次登录请先修改初始密码', 'PASSWORD_CHANGE_REQUIRED');
         const scope={project_id:req.query.project_id,...(req.query.report_scope_id===undefined?{}:{report_scope_id:req.query.report_scope_id})};
+        if (parseError) {
+          await recordImportFailure(pool,req.user,scope,{...req.query,name},req.body,parseError);
+          throw parseError;
+        }
+        let document;
         if(Array.isArray(parsed.batches)){
           const batches=[];for(const batch of parsed.batches)batches.push({...batch,...await previewAdminPlanRows(pool,req.user,{...scope,month:batch.month,rows:batch.rows})});
           if(controller.signal.aborted)return;
-          res.json({data:{...parsed,batches},error:null});
+          document={...parsed,batches};
         }else{
           const preview = await previewAdminPlanRows(pool, req.user, { ...scope, month:req.query.month, rows: parsed.rows });
-          res.json({ data: { ...parsed, ...preview }, error: null });
+          document={...parsed,...preview};
         }
+        if(controller.signal.aborted)return;
+        res.json({data:await recordImportPreview(pool,req.user,scope,document,Date.now()-started),error:null});
       } finally { res.off('close', disconnect); }
     }, { adminPlan: true }));
   app.get('/api/monthly-summaries',auth.requireUser,asyncRoute(async(req,res)=>{

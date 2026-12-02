@@ -102,7 +102,7 @@
       return adminPromise;
     },
     ensureOverview: function(){
-      if(!overviewPromise)overviewPromise=Promise.all([script(assets['overview-meetings.js']),script(assets['admin-plan-overview.js']),global.PlanningBoot.ensureMonthlySummaries(),style(assets['admin-plan-overview.css']),script(assets['monthly-summary-completions.js']),ensureMeetingView()]).catch(function(error){overviewPromise=null;throw error;});
+      if(!overviewPromise)overviewPromise=Promise.all([script(assets['overview-meetings.js']),script(assets['admin-plan-overview.js']),script(assets['overview-history.js']),global.PlanningBoot.ensureMonthlySummaries(),style(assets['admin-plan-overview.css']),script(assets['monthly-summary-completions.js']),ensureMeetingView()]).catch(function(error){overviewPromise=null;throw error;});
       return overviewPromise;
     },
     ensureStatistics:function(){

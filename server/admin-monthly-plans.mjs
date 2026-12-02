@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {getProfile, withIdentity} from './database.mjs';
 import {HttpError} from './errors.mjs';
+import {carriedPlanSourceIds,linkImportSave} from './admin-import-diagnostics.mjs';
 import {BUSINESS_MODULES,businessModulesForProject} from './commercial-modules.mjs';
 import {RESIDENTIAL_DISCIPLINES} from './report-lines.mjs';
 import {MONTHLY_PLAN_COLUMNS, monthlyPlanMonth, monthlyPlanFormat, normalizeMonthlyPlanItems} from './monthly-plans.mjs';
@@ -92,8 +93,7 @@ export async function previewAdminPlanRows(pool,user,request) {
     const project_professions=all.project_professions.filter(p=>p.project_id===request.project_id&&(p.report_scope_id||null)===(request.report_scope_id||null));
     if (!targets.length) throw new HttpError(403,'该项目没有可代编的提报人或缺少合并范围授权','admin_monthly_plan_forbidden');
     const rows=request.rows.map(row=>{
-      // Parser provenance is preserved in this ephemeral preview only. Saving
-      // accepts the normal monthly-plan fields, never workbook formulas/code.
+      // Plan fields stay separate from the source positions in the administrator receipt.
       const match=matchAdminPlanTarget(targets,adminPlanLineHint(row,request.project_id,targets[0]?.project_type,project_professions),request.project_id,project_professions);
       const hint=!match.line&&suggestPlanProfession(row,targets[0]?.project_type),suggestion=hint&&matchAdminPlanTarget(targets,hint.line);
       const warnings=Array.isArray(row.warnings)?row.warnings.map(w=>object(w)&&w.code==='reporter_missing'
@@ -120,7 +120,7 @@ function normalizePlan(value,operation,index) {
     rich_text:monthlyPlanFormat(value.rich_text,items),expected_plan_id:value.expected_plan_id?.toLowerCase()??null};
 }
 export async function saveAdminMonthlyPlans(pool,user,request) {
-  shape(request,['operation_id','plans','summaries']);
+  shape(request,['operation_id','plans','summaries','diagnostic_id']);
   const withSummaries=Object.hasOwn(request,'summaries');
   if (typeof request.operation_id!=='string' || !uuid.test(request.operation_id) || !Array.isArray(request.plans) || request.plans.length>100 || !withSummaries&&request.plans.length<1 || withSummaries&&(!Array.isArray(request.summaries)||request.summaries.length>100||!request.summaries.length&&!request.plans.length)) throw new HttpError(400,'请选择需要保存的月计划或月度汇总，每类最多100份','invalid_admin_monthly_plan');
   const operation=request.operation_id.toLowerCase(),plans=request.plans.map((p,i)=>normalizePlan(p,operation,i));
@@ -135,7 +135,12 @@ export async function saveAdminMonthlyPlans(pool,user,request) {
       if(custom.some(row=>!projects.find(project=>project.id===row.project_id)?.reporting_professions?.includes(row.line)))
         throw new HttpError(400,'请选择有效的专业或模块','invalid_admin_monthly_plan');
     }
-    try { return (await client.query(withSummaries?'SELECT app_private.save_admin_monthly_plan_bundle($1,$2::jsonb,$3::jsonb) AS result':'SELECT app_private.save_admin_monthly_plans($1,$2::jsonb) AS result',withSummaries?[operation,JSON.stringify(plans),JSON.stringify(summaries)]:[operation,JSON.stringify(plans)])).rows[0].result; }
+    try {
+      const carried=request.diagnostic_id===undefined?null:await carriedPlanSourceIds(client,plans);
+      const result = (await client.query(withSummaries?'SELECT app_private.save_admin_monthly_plan_bundle($1,$2::jsonb,$3::jsonb) AS result':'SELECT app_private.save_admin_monthly_plans($1,$2::jsonb) AS result',withSummaries?[operation,JSON.stringify(plans),JSON.stringify(summaries)]:[operation,JSON.stringify(plans)])).rows[0].result;
+      if (request.diagnostic_id!==undefined) await linkImportSave(client,user,request.diagnostic_id,result,carried);
+      return result;
+    }
     catch(error) {
       if (error.code==='42501') throw new HttpError(403,'目标提报人当前没有此项目或专业的完整授权','admin_monthly_plan_forbidden');
       if (error.code==='P0002' && error.detail==='monthly_summary_changed') throw new HttpError(409,'月度汇总已被其他管理员更新，请重新读取后保存','monthly_summary_changed');

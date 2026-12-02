@@ -86,6 +86,25 @@ function fixture(role = 'ops') {
   const context = {window, document,
     localStorage: {getItem: () => null, setItem() {}, removeItem() {}}, Date, console, setTimeout: () => 1, clearTimeout() {},
     fetch: async (url, init) => {
+      if(url.startsWith('/api/meeting-data/')){
+        const query=JSON.parse(init.body), reports=tables.reports || [];
+        const periods=new Map();
+        for(const row of reports){
+          const week=window.PlanningWindows.periodStart(row.scope_week || row.period,row.submitted_at || row.created_at);
+          if(week && !periods.has(week))periods.set(week,row.period);
+        }
+        const directory=url.endsWith('/periods');
+        const call={table:directory?'@overviewDirectory':'@overviewRows',operation:'select',query};
+        calls.push(call);
+        const result=await handler(call);
+        const data=directory?Array.from(periods,([week,period])=>({week,period})): {
+          reports:reports.filter(row=>query.project_ids.includes(row.project_id) && (query.week===window.PlanningWindows.periodStart(row.scope_week || row.period,row.submitted_at || row.created_at)
+            || query.report_months?.includes(row.biz?.monthly_plan_month || String(row.scope_week || row.period).slice(0,7)))),
+          plans:(tables['@monthlyPlans'] || []).filter(row=>query.project_ids.includes(row.project_id) && query.plan_months?.includes(String(row.plan_month).slice(0,7))),
+          summaries:(tables['@monthlySummaries'] || []).filter(row=>query.project_ids.includes(row.project_id) && query.summary_months?.includes(row.month))
+        };
+        return {ok:!result?.error,json:async()=>result?.error || result?.data && !Array.isArray(result.data)?result:{data}};
+      }
       if(url==='/api/commercial-module-grants'){assert.equal(init.method,'GET');assert.equal(init.body,undefined);const operation={table:'@businessModuleGrants',operation:'select',query:{}};calls.push(operation);const result=await handler(operation);return {ok:!result?.error,json:async()=>result};}
       if(url==='/api/project-reporting-grants'){assert.equal(init.method,'GET');assert.equal(init.body,undefined);const operation={table:'@projectReportingGrants',operation:'select',query:{}};calls.push(operation);const result=await handler(operation);return {ok:!result?.error,json:async()=>result};}
       if(url.startsWith('/api/monthly-summaries?month=')){
@@ -125,7 +144,8 @@ test('every authorized page and detail tab renders the same content as a complet
     for (const route of routes) {
       const full = fixture(role), lazy = fixture(role);
       for (const f of [full, lazy]) Object.assign(f.S, {view: route.view, detailPid: route.pid, detailTab: route.tab});
-      await full.loadData(Object.keys(full.dataSources)); await lazy.loadPageData();
+      await full.loadData(['projects','pms','reportScopes']);
+      await full.loadData(Object.keys(full.dataSources).filter(key=>!['overviewRows','overviewDirectory'].includes(key))); await lazy.loadPageData();
       for (const f of [full, lazy]) {
         if (route.view === 'form' || route.view === 'center') await f.preparePM();
         f.renderShell();
@@ -135,15 +155,35 @@ test('every authorized page and detail tab renders the same content as a complet
   }
 });
 
-test('monthly completion summaries use month-scoped GET snapshots and a failed refresh never renders prior month content',async()=>{
-  const f=fixture();f.S.view='pres';f.S.overviewUI.project='p3';f.S.overviewUI.period='2026-10-26';
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?{data:[{id:'summary-'+operation.query.month,project_id:'p3',month:operation.query.month,line:'机电工程',owner_id:'anonymous-owner',owner_name:'匿名提报人',items:[{source_id:'source',name:operation.query.month+'月度独立原文',progress:'已完成现场核查'}]}]}:{data:f.tables[operation.table] || []});
-  assert.equal(await f.loadPageData(),true);f.renderShell();assert.match(f.root.innerHTML,/2026-10月度独立原文/);
-  assert.match(f.root.innerHTML,/class="card monthly-summary-section" data-summary-month="2026-10"/);
-  assert.match(f.root.innerHTML,/0 份所选周期填报/);
-  const first=f.calls.filter(call=>call.table==='@monthlySummaries').length;await f.loadData(['monthlySummaries']);assert.equal(f.calls.filter(call=>call.table==='@monthlySummaries').length,first);
-  f.S.overviewUI.period='2026-11-30';assert.equal(await f.loadData(['monthlySummaries']),true);f.renderShell();assert.match(f.root.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(f.root.innerHTML,/2026-10月度独立原文/);
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?{error:{message:'匿名网络中断'}}:{data:f.tables[operation.table] || []});assert.equal(await f.loadData(['monthlySummaries'],true),false);f.renderShell();assert.match(f.root.innerHTML,/月度汇总读取失败/);assert.doesNotMatch(f.root.innerHTML,/2026-11月度独立原文/);
+function overviewHistoryFixture() {
+  const context={window:null,AbortController};
+  context.window=context;vm.createContext(context);
+  for(const file of ['monthly-summaries.js','planning-windows.js','meeting-view.js','overview-history.js'])
+    vm.runInContext(fs.readFileSync(new URL('../web/'+file,import.meta.url),'utf8'),context);
+  const heading={},picker={},body={innerHTML:'',set textContent(value){this.innerHTML=value;}};
+  const section={open:false,isConnected:true,dataset:{},querySelector(selector){
+    if(selector==='summary')return heading;
+    if(selector==='input[type="month"]')return picker;
+    return body;
+  }};
+  const projects=[{id:'p3',name:'匿名项目'}];
+  const options={projects,projectIds:['p3'],month:'2026-10',line:'机电工程',commercial:true,overview:true,escape:String};
+  const response=month=>({data:{reports:[],plans:[],summaries:[{id:'s',project_id:'p3',month,line:'机电工程',owner_name:'匿名提报人',
+    items:[{source_id:'one',name:month+'月度独立原文',progress:'已完成'}]}]}});
+  return {history:context.OverviewHistory,options,section,body,response};
+}
+
+test('collapsed project history reads on open, scopes the month and a failed refresh clears prior month content',async()=>{
+  const {history,options,section,body,response}=overviewHistoryFixture(),queries=[];
+  const request=async(url,query)=>{assert.equal(url,'/api/meeting-data/rows');queries.push(query);return response(query.summary_months[0]);};
+  assert.match(history.html(options,''),/data-summary-month="2026-10"/);
+  await history.load(section,options,request,()=>true);assert.equal(queries.length,0);
+  section.open=true;await history.load(section,options,request,()=>true);
+  assert.deepEqual(JSON.parse(JSON.stringify(queries[0])),{project_ids:['p3'],report_months:['2026-10'],plan_months:['2026-10'],summary_months:['2026-10'],line:'机电工程'});
+  assert.match(body.innerHTML,/2026-10月度独立原文/);
+  await history.load(section,{...options,month:'2026-11'},request,()=>true);assert.match(body.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(body.innerHTML,/2026-10月度独立原文/);
+  await history.load(section,options,async()=>({error:{message:'匿名中断'}}),()=>true);
+  assert.match(body.innerHTML,/月度汇总读取失败/);assert.doesNotMatch(body.innerHTML,/月度独立原文/);
 });
 
 test('commercial extra grants load as read-only session data and an authorization read failure blocks the extra scope without switching its draft',async()=>{
@@ -171,10 +211,15 @@ test('a failed custom grant read retains the selected project profession and blo
   assert.match(f.root.innerHTML,/App.submitReport\(\)" disabled/);
 });
 
-test('a monthly summary arriving after logout cannot populate another account snapshot',async()=>{
-  const f=fixture();f.S.view='presCom';f.S.overviewUI.period='2026-10-26';let release;
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?new Promise(resolve=>{release=resolve;}):{data:[]});const pending=f.loadData(['monthlySummaries']);f.resetPageData();f.S.uid='new-account';f.S.session={user:{id:'new-account'}};
-  release({data:[{id:'old-summary',project_id:'p3',month:'2026-10',line:'机电工程',items:[{name:'旧账号隐私'}]}]});await pending;assert.deepEqual(Array.from(f.S.monthlySummaries),[]);assert.doesNotMatch(f.root.innerHTML,/旧账号隐私/);
+test('a late history response cannot populate a later month or account',async()=>{
+  const {history,options,section,body,response}=overviewHistoryFixture();section.open=true;
+  let release,authorized=true;
+  const request=()=>new Promise(resolve=>{release=resolve;});
+  const earlier=history.load(section,options,request,()=>authorized);
+  await history.load(section,{...options,month:'2026-11'},async()=>response('2026-11'),()=>authorized);
+  release(response('2026-10'));await earlier;assert.match(body.innerHTML,/2026-11月度独立原文/);
+  const beforeLogout=history.load(section,options,request,()=>authorized);authorized=false;
+  release(response('2026-10'));await beforeLogout;assert.doesNotMatch(body.innerHTML,/月度独立原文/);
 });
 
 test('parallel page requests share a read; a loaded table is reused', async () => {
@@ -378,7 +423,7 @@ test('initial PM login executes the real login loader and loads completion plus 
 
 test('a leader opens a report version from summary with only that report metadata and without navigating', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData(); f.renderShell(); f.installLoginBoot();
-  const report = f.S.reports.find(r => r.project_id === 'p1'), attachmentId = '11111111-1111-4111-8111-111111111111';
+  const report = f.S.overviewRows.reports.find(r => r.project_id === 'p1'), attachmentId = '11111111-1111-4111-8111-111111111111';
   report.biz = { attachments: [attachmentId], followups: [{ source_key: 'leader:p1:history-lead', source_type: 'leader', title: '历史跟进', what: '原填报事项', progress: '当期反馈', status: 'completed' }] };
   report.coord_items = [{ source_id: 'history-coord', who: '测试承办人', what: '待办' }];
   const before = f.root.innerHTML, queueBefore = Array.from(f.S.completionQueueIds || []); f.calls.length = 0;
@@ -407,7 +452,7 @@ test('a leader opens a report version from summary with only that report metadat
 
 test('late version metadata cannot open the previous report after navigation', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData();
-  const report = f.S.reports.find(r => r.project_id === 'p1'); let release, held = false;
+  const report = f.S.overviewRows.reports.find(r => r.project_id === 'p1'); let release, held = false;
   f.setHandler(operation => {
     if (operation.table === '@reportAttachments' && !held) { held = true; return new Promise(resolve => {release = resolve;}); }
     return {data: f.tables[operation.table] || [], meta: {has_more: false}};
@@ -555,8 +600,8 @@ test('a late milestone save response after switching accounts cannot mutate new 
 
 test('same-page version requests opened A then B only display B when A finishes last', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData();
-  const base = structuredClone(f.S.reports[0]);
-  f.S.reports = [{...structuredClone(base), id: '101', change_text: 'A版本内容'}, {...structuredClone(base), id: '102', change_text: 'B版本内容'}];
+  const base = structuredClone(f.S.overviewRows.reports[0]);
+  f.S.overviewRows.reports = [{...structuredClone(base), id: '101', change_text: 'A版本内容'}, {...structuredClone(base), id: '102', change_text: 'B版本内容'}];
   const releases = new Map();
   f.setHandler(operation => operation.table === '@reportAttachments' ? new Promise(resolve => releases.set(operation.query.report_ids[0], resolve)) : {data: []});
   const a = f.App.showReportHistory('101'), b = f.App.showReportHistory('102');

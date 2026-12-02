@@ -122,18 +122,19 @@
     var ids=projects.map(function(project){return project.id;});
     var lines=orderedLines(projects,rows).lines;
     if(!global.MonthlyPlans)return render(rows,S.overviewUI.discipline || '');
-    var plans=(S.monthlyPlans || []).filter(function(plan){return ids.includes(plan.project_id) && (plan.report_scope_id || '')===scopeId
+    var monthPlans=cfg.monthlyPlans?cfg.monthlyPlans():S.monthlyPlans || [];
+    var plans=monthPlans.filter(function(plan){return ids.includes(plan.project_id) && (plan.report_scope_id || '')===scopeId
       && (!cfg.planMonth || String(plan.plan_month).slice(0,7)===cfg.planMonth());});
     plans.forEach(function(plan){if(plan.line && !lines.includes(plan.line))lines.push(plan.line);});
     (cfg.disciplines || []).forEach(function(line){
-      if(!lines.includes(line) && global.MonthlyPlans.residentialReports(rows,line,S.members,S.monthlyPlans).length)lines.push(line);
+      if(!lines.includes(line) && global.MonthlyPlans.residentialReports(rows,line,S.members,monthPlans).length)lines.push(line);
     });
     if((S.milestones || []).some(function(row){return ids.includes(row.project_id) && !row.discipline;}))lines.push('__unassigned__');
     lines=Array.from(new Set(lines.map(function(line){return line==='综合 / 未指定专业' || line==='综合'?'__unassigned__':line;})));
     if(S.overviewUI.discipline)lines=[S.overviewUI.discipline];
     if(!lines.length)lines=['__unassigned__'];
     return lines.map(function(line,index){
-      var filtered=global.MonthlyPlans.residentialReports(rows,line,S.members,S.monthlyPlans);
+      var filtered=global.MonthlyPlans.residentialReports(rows,line,S.members,monthPlans);
       var haveData=filtered.length || plans.some(function(plan){return plan.line===line;});
       return '<details class="overview-module overview-profession'+(haveData?'':' is-empty')+'" data-discipline="'+esc(line)+'"'
         +cfg.foldAttrs('profession',scopeId || ids.join(','),line,index===0 || S.overviewUI.discipline===line)

@@ -16,6 +16,9 @@ test('legacy week-only labels retain the same report scope and month as dated la
   assert.equal(W.periodStart('第1周', '2027-01-02'), '2027-01-04');
   assert.equal(W.periodStart('第53周', '2027-01-02'), '2026-12-28');
   assert.equal(W.periodStart('第54周', '2026-10-21'), '');
+  assert.equal(W.planMonthForWeek('第49周', '2026-12-01'), '2026-12');
+  assert.equal(W.planMonthForWeek('第53周（12.28–01.03）', '2027-01-02'), '2027-01');
+  assert.equal(W.planMonthForWeek('第54周', '2026-10-21'), '');
 });
 
 test('report week and rolling month use calendar boundaries across months, years and leap days', () => {

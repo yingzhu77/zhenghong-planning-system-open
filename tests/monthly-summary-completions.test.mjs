@@ -135,7 +135,24 @@ test('管理员在商业总览查历史月份，核对跨月实际日期后销�
     const bounds=await section.locator('form').evaluate(form=>[form.scrollWidth,form.clientWidth]);
     assert.ok(bounds[0]<=bounds[1]+1);assert.equal((await consent.boundingBox()).width,16);
     await section.screenshot({path:captures+'/mobile.png'});
-    await consent.check();
+    const note=section.getByLabel('核对说明');
+    await note.fill('已查阅同一份匿名原表');await consent.check();
+    await show.click();await show.click();await expect(note).toHaveValue('已查阅同一份匿名原表');await expect(consent).toBeChecked();
+    const refreshed=page.waitForResponse(res=>res.url().endsWith('/api/monthly-summary-completions/preview'));
+    await page.getByRole('button',{name:'刷新数据',exact:true}).click();await refreshed;
+    await expect(note).toHaveValue('已查阅同一份匿名原表');await expect(consent).toBeChecked();
+
+    // A new source snapshot must invalidate the draft, even when this summary keeps its ID.
+    await show.click();
+    await page.route('**/api/monthly-summary-completions/preview',async route=>{
+      const response=await route.fetch(),packet=await response.json();
+      packet.data.rows[0].source_version='0'.repeat(64);
+      await route.fulfill({response,json:packet});
+    },{times:1});
+    await show.click();await expect(note).toHaveValue('');await expect(consent).not.toBeChecked();
+    await expect(section.getByText('原表或计划事项已变化，请重新核对。')).toBeVisible();
+    await show.click();await show.click();await consent.check();
+    assert.equal(await f.count('completion_requests'),0);
     await section.getByRole('button',{name:'确认本项销项'}).click();
     await expect(section.getByText('已销项 · 2026-02-02',{exact:true})).toBeVisible();
     await show.click();await show.click();

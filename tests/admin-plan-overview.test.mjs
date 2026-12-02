@@ -211,8 +211,10 @@ test('实际App联合渲染：两分期汇总、富文本会议详情保持，�
     await page.evaluate(() => {
       window.fixtureTables = {}; window.fixtureCalls = []; window.fixtureWrites = [];
       window.WorkBuddyCloud = {createWorkBuddyCloud: () => ({auth: {}, database: {from(table) {
-        const q = {select() {return q;}, eq() {return q;}, limit() {return q;}, order() {return q;},
-          then(resolve, reject) {return Promise.resolve({data: window.fixtureTables[table] || [], error: null}).then(resolve, reject);}};
+        const filters = [];
+        const q = {select() {return q;}, eq(field,value) {filters.push([field,value]);return q;}, limit() {return q;}, order() {return q;},
+          then(resolve, reject) {const data=(window.fixtureTables[table] || []).filter(row=>filters.every(([field,value])=>row[field]===value));
+            return Promise.resolve({data,error:null}).then(resolve, reject);}};
         return q;
       }}})};
       window.fetch = async (url, options = {}) => {
@@ -221,6 +223,13 @@ test('实际App联合渲染：两分期汇总、富文本会议详情保持，�
         const tables = window.fixtureTables;
         let data = {'/api/monthly-plans/list': tables.monthlyPlans, '/api/reporter-tasks/list': tables.reporterTasks,
           '/api/report-attachments/list': tables.reportAttachments}[String(url)] || [];
+        if (String(url) === '/api/meeting-data/rows') {
+          const belongs=row=>body.project_ids.includes(row.project_id);
+          data={reports:tables.reports.filter(row=>belongs(row) && window.PlanningWindows.periodStart(row.period,row.submitted_at)===body.week),
+            plans:tables.monthlyPlans.filter(row=>belongs(row) && body.plan_months.includes(row.plan_month.slice(0,7))),summaries:[],professions:[]};
+        }
+        if (String(url) === '/api/meeting-data/periods') data=tables.reports.map(row=>({week:window.PlanningWindows.periodStart(row.period,row.submitted_at),period:row.period}));
+        if (String(url) === '/api/reporter-tasks/list' && body.project_id) data=data.filter(row=>row.project_id===body.project_id);
         if (String(url) === '/api/project-people/list') data = (tables.people || {})[body.project_id] || [];
         if (String(url) === '/api/reporter-tasks/save') {
           window.fixtureWrites.push({url: String(url), body});

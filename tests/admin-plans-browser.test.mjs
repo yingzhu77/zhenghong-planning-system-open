@@ -374,7 +374,7 @@ test('实际HTTP与Edge：商业当月计划按长模块和进展内容分配空
  await selectProject(emptyProject);await admin.setViewportSize({width:1440,height:1000});const periods=await admin.locator('#overviewPeriod option').evaluateAll(nodes=>nodes.map(node=>node.value)),historical=periods.find(value=>value<f.week && value.slice(0,7)!==f.overviewMonth);assert.ok(historical);await admin.locator('#overviewPeriod').selectOption(historical);await expect(emptyGroup).not.toContainText(longModule);await admin.locator('#overviewPeriod').selectOption(f.week);await expect(emptyGroup).toContainText(longModule);await admin.locator('#overviewDiscipline').selectOption('机电工程');await expect(emptyGroup).not.toContainText(longModule);assert.deepEqual(errors,[]);
 });
 
-test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会通栏展示总结及下一月完整计划', {timeout:120000},async t=>{
+test('实际HTTP与Edge：商业周例会补入周日所在月计划并保留周初原汇总，月度会展示总结及下一月完整计划', {timeout:120000},async t=>{
  const f=await runtime(t),browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];t.after(()=>browser.close());const page=await login(browser,f,'demo-ops',errors),project='browser-monthly-meeting',line='土建工程（东地块）';
  await f.admin.query("INSERT INTO public.projects(id,name,project_type,sort_order) VALUES($1,'匿名月度会议读取验收','com',1)",[project]);await f.admin.query("INSERT INTO public.project_members(user_id,project_id) VALUES('demo-pm-com',$1)",[project]);
  const previousDate=new Date(f.month+'-01T00:00:00Z'),nextDate=new Date(previousDate);previousDate.setUTCMonth(previousDate.getUTCMonth()-1);nextDate.setUTCMonth(nextDate.getUTCMonth()+1);const previous=previousDate.toISOString().slice(0,7),next=nextDate.toISOString().slice(0,7),summaryName='匿名前月工作总结',currentSummaryName='匿名当月工作总结',futureName='匿名隔月确认事项';
@@ -394,8 +394,9 @@ test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会
  page.context().on('page',child=>child.on('pageerror',error=>errors.push(error.message)));const popupPromise=page.waitForEvent('popup');await page.getByRole('button',{name:'开启会议投影',exact:true}).click();const popup=await popupPromise;await popup.setViewportSize({width:1920,height:1080});
  const controller=page.locator('.meeting-control'),mode=controller.getByLabel('会议模式'),screen=popup.locator('#meeting-screen'),evidence=path.resolve('.local/admin-ui-20261106/overview');await mkdir(evidence,{recursive:true});
  await expect(controller).toBeVisible();await expect(mode).toHaveValue('weekly');await expect(controller.getByLabel('总结月份')).toHaveCount(0);
- await expect(screen).toContainText('周例会');await expect(screen).toContainText(currentSummaryName);await expect(screen).toContainText(items[2].name);await expect(screen).toContainText('匿名滚动期内节点');
- await expect(screen).not.toContainText(summaryName);await expect(screen).not.toContainText(futureName);await expect(screen).not.toContainText('匿名滚动期前节点');
+ const excludedPlan=f.overviewMonth===f.month?futureName:items[2].name;
+ await expect(screen).toContainText('周例会');await expect(screen).toContainText(currentSummaryName);await expect(screen).toContainText(mainItems.at(-1));await expect(screen).toContainText('匿名滚动期内节点');
+ await expect(screen).not.toContainText(summaryName);await expect(screen).not.toContainText(excludedPlan);await expect(screen).not.toContainText('匿名滚动期前节点');
  await popup.screenshot({path:path.join(evidence,'weekly-meeting-real-http.png'),fullPage:true});
  await mode.selectOption('monthly');
  const summaryMonth=controller.getByLabel('总结月份'),sundayMonth=dayFromMonday(6).slice(0,7);
@@ -409,7 +410,7 @@ test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会
  assert.equal(visible.length,2);assert.ok(visible[0].bottom<visible[1].top);assert.equal(visible[0].x,visible[1].x);assert.equal(visible[0].width,visible[1].width);assert.ok(visible[0].width>visible[0].viewport*.9);
  await popup.screenshot({path:path.join(evidence,'monthly-meeting-real-http.png'),fullPage:true});await writeFile(path.join(evidence,'monthly-meeting-visible.json'),JSON.stringify({previous,current:f.month,visible},null,2));
  await controller.getByLabel('总结月份').fill(f.month);await expect(monthlyPlans).toContainText(futureName);await expect(summary).toContainText(currentSummaryName);
- await mode.selectOption('weekly');await expect(screen).toContainText(items[2].name);await expect(screen).not.toContainText(futureName);
+ await mode.selectOption('weekly');await expect(screen).toContainText(mainItems.at(-1));await expect(screen).not.toContainText(excludedPlan);
  await popup.close();await expect(controller).toHaveCount(0);await expect(originalTable.locator('tbody tr')).toHaveCount(mainItems.length);await expect(originalTable).toContainText(mainItems.at(-1));
  const persisted=(await f.admin.query('SELECT items,rich_text,confirmed_by FROM public.monthly_plans WHERE id=$1',[plan.id])).rows[0];assert.deepEqual(persisted.items,items);assert.deepEqual(persisted.rich_text,rich);assert.equal(persisted.confirmed_by,'demo-pm-com');assert.equal((await f.admin.query('SELECT count(*)::int n FROM public.reports WHERE project_id=$1',[project])).rows[0].n,0);assert.deepEqual(errors,[]);
 });
@@ -513,6 +514,14 @@ test('实际HTTP与Edge：双月Excel一次保存本月独立完成汇总和下�
   const nextPlanHttp=await employee.request.post(f.url+'/api/monthly-plans/list',{headers:{Origin:f.url},data:{project_id:f.project,month:next,line:'工程'}});assert.equal(nextPlanHttp.status(),200);const nextPlans=(await nextPlanHttp.json()).data;assert.equal(nextPlans.length,1);assert.equal(nextPlans[0].owner_id,'demo-pm-res');assert.equal(nextPlans[0].items[0].name,editedNextName);assert.equal(nextPlans[0].items[0].due,next+'-28');assert.ok(nextPlans[0].items.every(item=>!Object.hasOwn(item,'progress')&&!Object.hasOwn(item,'prog')));
   const currentPlanHttp=await employee.request.post(f.url+'/api/monthly-plans/list',{headers:{Origin:f.url},data:{project_id:f.project,month:f.month,line:'工程'}});assert.equal(currentPlanHttp.status(),200);assert.deepEqual((await currentPlanHttp.json()).data,[]);assert.equal(await employee.evaluate(key=>localStorage.getItem(key),originalDraft.key),originalDraft.raw);
   await employee.reload();await expect(employee.locator('.planning-mainnav')).toBeVisible();await employee.evaluate(({project,week})=>App.fillProject(project,week),{project:f.project,week:f.week});await expect(richEditor(employee,'co_what_0')).toHaveText('管理员导入不能覆盖的本人原协调草稿');await employee.getByRole('button',{name:'准备下月 '+next,exact:true}).click();await expect(employee.locator('.monthly-next-plan')).toContainText(editedNextName);
+  await admin.getByRole('button',{name:'导入记录 / 撤回',exact:true}).click();
+  await admin.getByRole('button',{name:'查看本项目本月预览',exact:true}).click();
+  const history=admin.getByRole('region',{name:'Excel 导入诊断'});
+  await history.getByRole('button',{name:'anonymous-two-months.xlsx',exact:true}).click();
+  await expect(history).toContainText('工程 · C3');
+  await expect(history).toContainText('工程 · C8');
+  await expect(history).toContainText('保存时已更正事项字段');
+  await expect(history).toContainText(saves[0].operation_id);
   assert.deepEqual(await snapshot(),before);assert.equal(modelCalls,0);assert.deepEqual(aiRequests,[]);assert.deepEqual(errors,[]);
 });
 
