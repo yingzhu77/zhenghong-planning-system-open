@@ -128,6 +128,43 @@ test('projection selectors reject invalid payloads and display escapes source te
   assert.doesNotMatch(followups,/<script|<iframe|<img|人员&lt;iframe&gt;|不在投影范围/);
 });
 
+test('overview reuses monthly meeting feedback for the selected project when no independent summary exists',()=>{
+  const context={window:null};context.window=context;vm.createContext(context);
+  for(const file of ['planning-windows.js','rich-text.js','monthly-summaries.js','meeting-view.js']) {
+    vm.runInContext(readFileSync(new URL(file,web),'utf8'),context);
+  }
+  const project={id:'hf',name:'匿名商业项目'};
+  const report=(id,week,line,feedback,additions={})=>({
+    id,project_id:'hf',author_id:'owner',author_name:'匿名提报人',line,period:week,
+    submitted_at:week+'T07:00:00Z',biz:{items:[{source_id:'source-one',name:'原月计划事项',prog:feedback,due:'2026-11-30'}]},
+    ...additions,
+  });
+  const reports=[
+    report(1,'2026-11-09','工程','较早反馈'),
+    report(2,'2026-11-23','工程','最新已提交反馈',{biz:{items:[
+      {source_id:'source-one',name:'原月计划事项',prog:'最新已提交反馈',due:'2026-11-30',actual_completion_date:'2026-11-26'},
+    ]}}),
+    report(3,'2026-11-30','工程','尚未提交的草稿',{submitted_at:null}),
+    report(4,'2026-11-30','精装','已由独立月度原表覆盖'),
+    report(5,'2026-11-30','招采','跨项目禁止混入',{project_id:'other'}),
+    report(6,'2026-12-07','工程','其他月份禁止混入'),
+    report(7,'2026-11-30','综合','未授权的合并范围',{report_scope_id:'group',scope_project_ids:['hf','other']}),
+    report(8,'2026-11-30','工程','同周但属于12月的计划',{biz:{
+      monthly_plan_month:'2026-12',items:[{source_id:'dec-new',name:'计划属于12月',prog:'同周但属于12月的计划'}],
+    }}),
+  ];
+  const data={projects:[project],month:'2026-11',commercial:true,line:'',reports,
+    plans:[{id:'confirmed',project_id:'hf',plan_month:'2026-11-01',line:'成本',confirmed_by:'other-owner',items:[{name:'有确认计划尚无周报'}]}],
+    summaries:[{project_id:'hf',month:'2026-11',line:'精装',owner_id:'owner',items:[{name:'独立月度原表'}]}],
+  };
+  const html=context.MeetingView.historicalSummaryHtml(data);
+  assert.match(html,/匿名商业项目[\s\S]*月内已提交周报[\s\S]*原月计划事项[\s\S]*最新已提交反馈/);
+  assert.match(html,/实际完成时间：2026-11-26/);
+  assert.match(html,/有确认计划尚无周报[\s\S]*暂无已提交周报反馈/);
+  assert.doesNotMatch(html,/较早反馈|尚未提交的草稿|已由独立月度原表覆盖|跨项目禁止混入|其他月份禁止混入|未授权的合并范围|计划属于12月|确认本项销项/);
+  assert.doesNotMatch(context.MeetingView.historicalSummaryHtml({...data,line:'工程'}),/有确认计划尚无周报/);
+});
+
 test('Hongfang projection uses its own rolling dates, distinct monthly feedback and the existing summary sections',()=>{
   const context={console};context.window=context;vm.createContext(context);
   for(const file of ['planning-windows.js','rich-text.js','monthly-summaries.js','meeting-view.js'])vm.runInContext(readFileSync(new URL(file,web),'utf8'),context);
@@ -268,7 +305,7 @@ async function fixture(t,now){
   if(now)await page.clock.setFixedTime(now);
   await page.goto(runtime.url);await page.locator('#email').fill(runtime.account.email);await page.locator('#password').fill(runtime.account.password);
   await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('#overviewFilter')).toBeVisible();
-  await page.locator('#overviewFilter').selectOption('示例住宅甲');
+  await page.locator('#overviewFilter').selectOption('meeting-a');
   return {runtime,admin,root,owner,leader,page,browserContext,errors,writes};
 }
 test('第49周住宅和商业月度会展示11月汇报与12月计划，协同待确认稿只向管理员显示',async t=>{
@@ -304,6 +341,10 @@ test('第49周住宅和商业月度会展示11月汇报与12月计划，协同�
   await admin.query(`INSERT INTO app_private.collaboration_monthly_drafts(id,project_id,line,plan_month,owner_id,origin_week,items)
     VALUES(gen_random_uuid(),$1,$2,$3,$4,'2026-11-30','[{"source_id":"dec_draft","mod":"机电","name":"商业十二月协同编制事项","due":"2026-12-21"}]')`,[pid,line,december,owner]);
   await page.getByRole('button',{name:'刷新数据',exact:true}).click();
+  const mainPlans=page.locator('.overview-monthly-plans');
+  await expect(page.locator('.overview-context')).toContainText('2026-12');
+  await expect(mainPlans.filter({hasText:'甲项目已确认事项'})).toHaveCount(1);
+  await expect(mainPlans.filter({hasText:/住宅仅确认的十一月事项|甲项目已提交事项/})).toHaveCount(0);
   const popup=page.waitForEvent('popup');
   await page.getByRole('button',{name:'开启会议投影',exact:true}).click();
   const display=await popup;
@@ -323,10 +364,10 @@ test('第49周住宅和商业月度会展示11月汇报与12月计划，协同�
   mkdirSync(artifacts,{recursive:true});
   await display.screenshot({path:path.join(artifacts,'month-boundary-residential-390.png')});
   await display.setViewportSize({width:1560,height:1050});
-  await page.locator('#overviewFilter').selectOption('示例住宅乙');
+  await page.locator('#overviewFilter').selectOption('meeting-b');
   await expect(display.locator('[data-projection-section="followups"]')).toContainText('乙项目原协调事项');
   await expect(display.locator('#meeting-screen')).not.toContainText('住宅历史发起协调');
-  await page.evaluate(()=>App.view('presCom'));
+  await page.locator('#overviewFilter').selectOption(pid);
   await page.locator('#overviewPeriod').selectOption('2026-11-16');
   await expect(display.locator('[data-projection-section="coord"]')).toContainText('商业月内需协调事项');
   await page.locator('#overviewPeriod').selectOption('2026-11-30');
@@ -420,15 +461,15 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   await expect(draft.locator('.ql-editor strong')).toContainText('尚未保存的领导要求');
   await draft.getByRole('textbox',{name:'工作安排完成时间'}).fill(f.runtime.scope.week);
   const untouched=await display.locator('#meeting-screen').innerHTML();
-  await page.locator('[data-meeting-toggle]').click();await page.locator('#overviewFilter').selectOption('示例住宅乙');
-  await expect(page.locator('[data-project-group="示例住宅乙"]')).toContainText('乙项目已提交事项');
+  await page.locator('[data-meeting-toggle]').click();await page.locator('#overviewFilter').selectOption('meeting-b');
+  await expect(page.locator('[data-project-group="示例住宅乙"]')).toContainText('乙项目已确认事项');
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   assert.equal(await display.locator('#meeting-screen').innerHTML(),untouched);
   await page.locator('[data-meeting-toggle]').click();await expect(display.locator('#meeting-screen')).toContainText('乙项目已确认事项');
   await expect(followups).toContainText('乙项目原协调事项');
   await expect(followups.locator('td[data-label="提出人／来源"]')).toContainText('乙项目原提出人');
   await expect(followups).not.toContainText('甲项目原协调事项');
-  await page.locator('[data-meeting-toggle]').click();await page.locator('#overviewFilter').selectOption('示例住宅甲');
+  await page.locator('[data-meeting-toggle]').click();await page.locator('#overviewFilter').selectOption('meeting-a');
   await expect(draft.locator('.ql-editor')).toContainText('尚未保存的领导要求');
   await expect(draft.locator('.ql-editor strong')).toContainText('尚未保存的领导要求');
   await page.locator('[data-meeting-show]').click();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
@@ -457,7 +498,7 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
   // Role and project rights change in the disposable database while the original UI still has its old list.
   await admin.query("UPDATE public.profiles SET role='pzo',project_id='meeting-a' WHERE user_id=$1",[f.root]);
   await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES($1,'meeting-a','pzo')",[f.root]);
-  await page.locator('#overviewFilter').selectOption('示例住宅乙');await page.locator('[data-meeting-show]').click();
+  await page.locator('#overviewFilter').selectOption('meeting-b');await page.locator('[data-meeting-show]').click();
   await expect(display.locator('#meeting-screen')).toContainText('项目读取权限或类型已变化');
   await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
   await admin.query("UPDATE public.profiles SET role='pm' WHERE user_id=$1",[f.root]);
@@ -470,14 +511,14 @@ test('two real windows follow selectors, pause safely, preserve rich drafts and 
 });
 
 test('commercial and historical selection follow, failed reads retry and delayed responses cannot replace a newer screen',async t=>{
-  const f=await fixture(t),{page}=f;
+  const f=await fixture(t,new Date('2026-11-18T06:00:00Z')),{page}=f;
   const popup=page.waitForEvent('popup');await page.getByRole('button',{name:'开启会议投影',exact:true}).click();const display=await popup;
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   const unchanged=await display.locator('#meeting-screen').innerHTML();
   await display.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:window,data:{app:'planning-meeting-v1',id:location.hash.slice(1),type:'end'}})));
   await display.evaluate(()=>window.dispatchEvent(new MessageEvent('message',{origin:'https://foreign.invalid',source:opener,data:{app:'planning-meeting-v1',id:location.hash.slice(1),type:'end'}})));
   assert.equal(await display.locator('#meeting-screen').innerHTML(),unchanged);
-  await page.evaluate(()=>App.view('presCom'));await page.locator('#overviewFilter').selectOption(f.runtime.scope.line);
+  await page.locator('#overviewFilter').selectOption(f.runtime.scope.project_id);await page.locator('#overviewDiscipline').selectOption(f.runtime.scope.line);
   await expect(page.getByLabel('会议模式')).toHaveValue('weekly');
   await expect(display.locator('#meeting-screen')).toContainText('机房设备安装');
   await expect(display.locator('.meeting-topic')).toContainText('机电工程');
@@ -509,7 +550,7 @@ test('commercial and historical selection follow, failed reads retry and delayed
   await expect(display.locator('#meeting-screen')).not.toContainText('保留的原进展');
   await page.locator('[data-meeting-section]').selectOption('plans');await expect(display.locator('[data-projection-section]')).toHaveCount(1);
   await expect(display.locator('[data-projection-section="plans"]')).toBeVisible();
-  await page.locator('#overviewPeriod').selectOption(f.runtime.scope.week);await page.evaluate(()=>App.view('pres'));
+  await page.locator('#overviewPeriod').selectOption(f.runtime.scope.week);await page.locator('#overviewFilter').selectOption('meeting-a');
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   let fail=true;
   await display.route('**/api/db',async route=>{
@@ -530,10 +571,10 @@ test('commercial and historical selection follow, failed reads retry and delayed
     if(body.table==='reports' && body.filters?.[0]?.value==='meeting-b'){entered();await gate;try{await route.continue();}catch{}}
     else await route.continue();
   });
-  await page.locator('#overviewFilter').selectOption('示例住宅乙');await delayed;
+  await page.locator('#overviewFilter').selectOption('meeting-b');await delayed;
   await page.locator('[data-meeting-toggle]').click();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   release();await display.unroute('**/api/db');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
-  await page.locator('#overviewFilter').selectOption('示例住宅甲');await page.locator('[data-meeting-toggle]').click();
+  await page.locator('#overviewFilter').selectOption('meeting-a');await page.locator('[data-meeting-toggle]').click();
   await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   let releaseAgain,enteredAgain;const delayedAgain=new Promise(resolve=>enteredAgain=resolve),gateAgain=new Promise(resolve=>releaseAgain=resolve);
   await display.route('**/api/db',async route=>{
@@ -541,8 +582,8 @@ test('commercial and historical selection follow, failed reads retry and delayed
     if(body.table==='reports' && body.filters?.[0]?.value==='meeting-b'){enteredAgain();await gateAgain;try{await route.continue();}catch{}}
     else await route.continue();
   });
-  await page.locator('#overviewFilter').selectOption('示例住宅乙');await delayedAgain;
-  await page.locator('#overviewFilter').selectOption('示例住宅甲');await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
+  await page.locator('#overviewFilter').selectOption('meeting-b');await delayedAgain;
+  await page.locator('#overviewFilter').selectOption('meeting-a');await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   releaseAgain();await display.unroute('**/api/db');await expect(display.locator('#meeting-screen')).not.toContainText('乙项目已确认事项');
   await display.reload();await expect(display.locator('#meeting-screen')).toContainText('甲项目已确认事项');
   await page.reload();await expect(display.locator('#meeting-screen')).toContainText(/投影已结束|管理员连接已断开/);

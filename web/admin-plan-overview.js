@@ -83,35 +83,33 @@
       + '<section class="overview-other"><h4>四、其他事项</h4>' + cfg.otherHtml(rows, scope.anchor_project_id, null, false) + '</section></div>'
       + (report ? cfg.legacyHtml(report) : '') + '</section>';
   }
-  function professionalScopeSection(scope, rows) {
-    var members=(scope.project_ids || []).map(String),selected=S.overviewUI.discipline || '';
-    if(selected && global.MonthlyPlans)rows=global.MonthlyPlans.residentialReports(rows,selected,S.members,S.monthlyPlans);
+  function professionalScopeSection(scope, rows, selected) {
+    var members=(scope.project_ids || []).map(String);
     var meta=rows.map(function(report){return '<div class="overview-report-meta" data-report-id="'+esc(report.id)+'">'
       +esc(report.line || '综合')+' · '+esc(report.author_name || '未记录填报人')+cfg.reportHistoryButton(report)+'</div>';}).join('')
       || '<p class="overview-empty">所选周期暂无已提交专业填报。</p>';
     return '<section class="overview-scope-report" data-report-scope-id="'+esc(scope.id)+'"><h3>'+esc(scope.name)+' · 各专业填报</h3>'
       +meta
       +'<div class="overview-report-grid overview-report-sections">'
-      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+cfg.nodeHtml(rows,scope.anchor_project_id,null,false,members)+'</section>'
+      +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+cfg.nodeHtml(rows,scope.anchor_project_id,selected,false,members)+'</section>'
       +'<section class="overview-monthly-plans"><h4>二、当月计划填报</h4>'+cfg.planHtml(rows,scope.anchor_project_id,null,false,
         {scope_id:scope.id,projectIds:members,line:selected})+'</section>'
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+cfg.coordHtml(rows,scope.anchor_project_id,null,false)+'</section>'
       +'<section class="overview-other"><h4>四、其他事项</h4>'+cfg.otherHtml(rows,scope.anchor_project_id,null,false)+'</section></div>'
       +rows.map(function(report){return cfg.legacyHtml(report);}).join('')+'</section>';
   }
-  function residentialSection(group, projects, reports) {
+  function residentialSection(group, projects, reports, selected) {
     function table(method, empty) {
       if(method==='planHtml'){
         var ids=projects.map(function(project){return project.id;});
-        return cfg.planHtml(projects.flatMap(function(project){return projectReports(project,reports);}),projects[0].id,null,false,{projectIds:ids,line:S.overviewUI.discipline || ''});
+        return cfg.planHtml(projects.flatMap(function(project){return projectReports(project,reports);}),projects[0].id,null,false,{projectIds:ids,line:selected || ''});
       }
       return mergeTables(projects.map(function(project){return {project:project,
-        html:cfg[method](projectReports(project,reports),project.id,null,false,[project.id])};}),empty,method==='nodeHtml');
+        html:cfg[method](projectReports(project,reports),project.id,selected,false,[project.id])};}),empty,method==='nodeHtml');
     }
     var meta=reports.map(function(report){var project=projects.filter(function(p){return p.id===report.project_id;})[0];
       return '<div class="overview-report-meta" data-report-id="'+esc(report.id)+'">'+label(project)+' · '+esc(report.author_name || '未记录填报人')+' · '+esc(report.line || '综合')+cfg.reportHistoryButton(report)+'</div>';
     }).join('') || '<p class="overview-empty">所选周期暂无已提交填报。</p>';
-    var selected=S.overviewUI.discipline;
     return '<section class="overview-residential-report"><h3>'+esc(group.name)+' · '+esc(selected?(selected==='__unassigned__'?'未归专业':selected)+'计划填报':'计划填报')+'</h3>'+meta
       +'<div class="overview-report-grid overview-report-sections">'
       +'<section class="overview-core-nodes"><h4>一、项目全景计划滚动节点计划</h4>'+table('nodeHtml','暂无核心节点')+'</section>'
@@ -119,6 +117,29 @@
       +'<section class="overview-coordination"><h4>三、需要协调</h4>'+table('coordHtml','暂无协调事项')+'</section>'
       +'<section class="overview-other"><h4>四、其他事项</h4>'+table('otherHtml','暂无其他事项')+'</section></div>'
       +projects.map(function(project){return projectReports(project,reports).map(function(report){return sourceSection(project,cfg.legacyHtml(report));}).join('');}).join('')+'</section>';
+  }
+  function professionSections(projects, rows, scopeId, render){
+    var ids=projects.map(function(project){return project.id;});
+    var lines=orderedLines(projects,rows).lines;
+    if(!global.MonthlyPlans)return render(rows,S.overviewUI.discipline || '');
+    var plans=(S.monthlyPlans || []).filter(function(plan){return ids.includes(plan.project_id) && (plan.report_scope_id || '')===scopeId
+      && (!cfg.planMonth || String(plan.plan_month).slice(0,7)===cfg.planMonth());});
+    plans.forEach(function(plan){if(plan.line && !lines.includes(plan.line))lines.push(plan.line);});
+    (cfg.disciplines || []).forEach(function(line){
+      if(!lines.includes(line) && global.MonthlyPlans.residentialReports(rows,line,S.members,S.monthlyPlans).length)lines.push(line);
+    });
+    if((S.milestones || []).some(function(row){return ids.includes(row.project_id) && !row.discipline;}))lines.push('__unassigned__');
+    lines=Array.from(new Set(lines.map(function(line){return line==='综合 / 未指定专业' || line==='综合'?'__unassigned__':line;})));
+    if(S.overviewUI.discipline)lines=[S.overviewUI.discipline];
+    if(!lines.length)lines=['__unassigned__'];
+    return lines.map(function(line,index){
+      var filtered=global.MonthlyPlans.residentialReports(rows,line,S.members,S.monthlyPlans);
+      var haveData=filtered.length || plans.some(function(plan){return plan.line===line;});
+      return '<details class="overview-module overview-profession'+(haveData?'':' is-empty')+'" data-discipline="'+esc(line)+'"'
+        +cfg.foldAttrs('profession',scopeId || ids.join(','),line,index===0 || S.overviewUI.discipline===line)
+        +'><summary><span class="overview-profession-name">'+esc(line==='__unassigned__'?'未归专业':line)+'</span><span class="overview-report-count">'+filtered.length+' 份填报</span>'+cfg.foldHint()+'</summary>'
+        +'<div class="overview-profession-body">'+render(filtered,line)+'</div></details>';
+    }).join('');
   }
   function residential(group, reports, initial) {
     var projects = allowedProjects(group.projects), ids = projects.map(function (p) { return p.id; });
@@ -141,8 +162,10 @@
       var scoped=reports.filter(function(r){return r.report_scope_id===scope.id;});
       if(scope.reporting_mode==='professional'){
         var historic=reports.filter(function(r){return !r.report_scope_id && (scope.project_ids || []).indexOf(r.project_id)>=0;});
-        return professionalScopeSection(scope,scoped)+(historic.length?'<details class="overview-legacy-project-reports"><summary>原分期报告 · 历史参考</summary>'
-          +residentialSection(group,projects.filter(function(p){return (scope.project_ids || []).indexOf(p.id)>=0;}),historic)+'</details>':'');
+        var members=projects.filter(function(p){return scope.project_ids.includes(p.id);});
+        return professionSections(members,scoped,scope.id,function(filtered,line){return professionalScopeSection(scope,filtered,line);})
+          +(historic.length?'<details class="overview-legacy-project-reports"><summary>原分期报告 · 历史参考</summary>'
+          +residentialSection(group,members,historic,S.overviewUI.discipline)+'</details>':'');
       }
       return scopeSection(scope,scoped[0] || null);
     }).join('');
@@ -150,7 +173,9 @@
     reports = reports.filter(function (r) { return !r.report_scope_id; });
     var knownLines = orderedLines(projects, reports).lines;
     var key = 'group:' + (group.report_scope_id || group.name);
-    var content = unified + (legacyProjects.length ? residentialSection(group,legacyProjects,reports) : '');
+    var content = unified + (legacyProjects.length ? professionSections(legacyProjects,reports,'',function(filtered,line){
+      return residentialSection(group,legacyProjects,filtered,line);
+    }) : '');
     if (!(cfg.isHistorical && cfg.isHistorical()) && global.OverviewMeetings && global.OverviewMeetings.residentialHtml) content += global.OverviewMeetings.residentialHtml(projects,S.overviewUI.discipline);
     content += projects.map(function (p) {
       var notes = (covered[String(p.id)]?[]:knownLines).map(function(line){return cfg.notesHtml(p.id,line,knownLines);}).join('')+cfg.notesHtml(p.id, null, knownLines);
@@ -161,6 +186,7 @@
     return '<details class="card overview-project overview-display-group" data-project-group="' + esc(group.name) + '"' + cfg.foldAttrs('project', key, '', initial || S.overviewUI.project === group.name) + '>'
       + '<summary class="overview-project-head"><span class="overview-project-name">' + esc(group.name) + '</span><span class="muted">住宅 · ' + projects.length + ' 个实际子项目 · 本期 ' + allReports.length + ' 份已提交填报</span>' + cfg.foldHint() + '</summary>'
       + '<div class="overview-project-tools">' + projects.map(function (p) { return '<span>' + label(p) + ' ' + cfg.projectDetailButton(p.id) + '</span>'; }).join('') + '</div>'
+      + (cfg.summaryHtml ? cfg.summaryHtml(projects,false) : '')
       + layout({ key: key, projects: projects, reports: allReports, content: content, sidebar: sidebar }) + '</details>';
   }
   function drawingUrl(drawing) {
@@ -205,18 +231,23 @@
   function imageLabel(image) { return [image.projectName || image.projectId, image.kind, image.name].join(' · '); }
   function layout(options) {
     var index = scopeFor(options), scope = scopes[index], images = scope.images, selected = images.filter(function (row) { return row.key === scope.selected; })[0];
+    var ids=options.projects.map(function(project){return project.id;});
+    var drawings=(S.drawings || []).filter(function(row){return ids.includes(row.project_id) && String(row.kind || '').startsWith('项目总图');}).length;
+    var attachments=new Set((options.reports || []).flatMap(function(row){return Array.isArray(row.biz?.attachments)?row.biz.attachments:[];})).size;
     return '<section class="admin-plan-reading' + (scope.open ? ' is-comparing' : '') + '" data-admin-compare="' + index + '" data-mobile-pane="' + scope.mobile + '" style="--admin-plan-width:' + scope.width + '%">'
       + '<div class="admin-compare-controls no-print"><button type="button" class="btn ghost sm" data-compare-toggle aria-expanded="' + scope.open + '" onclick="AdminPlanOverview.toggle(' + index + ')"' + (images.length ? '' : ' disabled') + '>' + (scope.open ? '关闭图文对照' : '图文对照') + '</button>'
       + '<label class="admin-compare-width">计划宽度 <output>' + scope.width + '%</output><input type="range" min="35" max="75" value="' + scope.width + '" aria-label="计划栏宽度百分比" oninput="AdminPlanOverview.resize(' + index + ',this.value)"></label>'
       + '<div class="admin-compare-mobile-switch"><button type="button" class="btn ghost sm" data-mobile-switch="text" aria-pressed="' + (scope.mobile === 'text') + '" onclick="AdminPlanOverview.mobile(' + index + ',\'text\')">看计划</button><button type="button" class="btn ghost sm" data-mobile-switch="image" aria-pressed="' + (scope.mobile === 'image') + '" onclick="AdminPlanOverview.mobile(' + index + ',\'image\')">看图片</button></div></div>'
-      + '<div class="overview-project-layout admin-reading-layout"><div class="overview-project-content admin-reading-content">' + options.content + '</div><div class="overview-side-stack admin-reading-original">' + options.sidebar + '</div>'
+      + '<div class="overview-project-layout admin-reading-layout"><div class="overview-project-content admin-reading-content">' + options.content + '</div>'
       + '<aside class="admin-compare-pane" aria-label="图片对照"><label class="admin-compare-select">选择图片<select aria-label="对照图片" onchange="AdminPlanOverview.select(' + index + ',this.value)">'
       + images.map(function (row, i) { return '<option value="' + i + '"' + (row.key === scope.selected ? ' selected' : '') + '>' + esc(imageLabel(row)) + '</option>'; }).join('') + '</select></label>'
       + '<div class="admin-compare-file">' + (selected ? esc(imageLabel(selected)) : '暂无图片') + '</div><div class="admin-compare-image-tools"><button type="button" class="btn ghost sm" aria-label="缩小图片" onclick="AdminPlanOverview.zoom(' + index + ',-25)">−</button><output data-compare-zoom>' + scope.zoom + '%</output><button type="button" class="btn ghost sm" aria-label="放大图片" onclick="AdminPlanOverview.zoom(' + index + ',25)">＋</button><button type="button" class="btn ghost sm" onclick="AdminPlanOverview.fit(' + index + ')">适合宽度</button>'
       + '<a class="btn ghost sm" data-compare-open href="' + esc(selected && selected.url || '#') + '" target="_blank" rel="noopener noreferrer">'+(isSchemeExcerpt(selected)?'查看关键图':'原入口打开')+'</a><a class="btn ghost sm" data-compare-download href="' + esc(selected && selected.url || '#') + '" download="' + esc(selected && selected.name || '') + '" target="_blank" rel="noopener noreferrer">'+(isSchemeExcerpt(selected)?'保存关键图':'下载')+'</a></div>'
       + '<p class="admin-compare-hint">放大后可拖动图片，也可使用滚动条。</p><div class="admin-compare-viewport" tabindex="0" aria-label="可滚动的对照图片" onpointerdown="AdminPlanOverview.dragStart(' + index + ',event)" onpointermove="AdminPlanOverview.dragMove(' + index + ',event)" onpointerup="AdminPlanOverview.dragEnd(' + index + ',event)" onpointercancel="AdminPlanOverview.dragEnd(' + index + ',event)">'
       + (selected ? '<img data-compare-image src="' + esc(selected.url) + '" alt="' + esc(imageLabel(selected)) + '" draggable="false" loading="lazy" style="width:' + scope.zoom + '%" onerror="AdminPlanOverview.imageError(' + index + ')">' : '')
-      + '<p data-compare-error role="status" hidden>图片暂时无法加载，可使用原入口打开或下载。</p></div></aside></div></section>';
+      + '<p data-compare-error role="status" hidden>图片暂时无法加载，可使用原入口打开或下载。</p></div></aside></div>'
+      + '<details class="overview-project-media"><summary>项目总图（'+drawings+'）与本期填报附件（'+attachments+'）</summary><div class="overview-side-stack admin-reading-original">'
+      + options.sidebar+'</div></details></section>';
   }
   function element(index) { return global.document && global.document.querySelector('[data-admin-compare="' + Number(index) + '"]'); }
   function toggle(index) {

@@ -101,6 +101,15 @@ test('queue records sharing source and owner open the selected extension or comp
   await h.api.openKey(tokens[0]); assert.match(h.api.overlayHtml(), /实际完成日期：2026-10-20/); assert.match(h.api.overlayHtml(), /重新打开事项/);
 });
 
+test('审核详情显示管理员确认时的月度汇总原版本和行号', async () => {
+  const h=harness();h.S.profile.role='ops';h.S.completionQuery={project_id:'',status:''};
+  h.S.completions=[row({status:'approved',source_snapshot:{...preview,plan_month:'2026-11-01',line:'工程',
+    monthly_summary_review:{summary_version:2,item_number:3}}})];
+  const token=/CompletionReview.openKey\((\d+)\)/.exec(h.api.renderQueue({scope:'all'}))[1];
+  await h.api.openKey(Number(token));
+  assert.match(h.api.overlayHtml(),/销项依据：2026-11 月度完成汇总 · 工程 · 第3项 · 原表版本 2/);
+});
+
 test('PM request previews the authorized source and submits actual date, explanation and exact source version', async () => {
   const h = harness();
   await h.api.open(key);

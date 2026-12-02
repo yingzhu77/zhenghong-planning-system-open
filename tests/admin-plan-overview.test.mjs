@@ -185,6 +185,8 @@ test('图文对照在桌面同屏独立滚动、缩放拖动、切换来源，�
     await page.screenshot({path: path.join(artifacts, 'overview-compare-mobile.png'), fullPage: true});
     await page.getByRole('button', {name: '看计划', exact: true}).click(); await expect(content).toBeVisible();
     await page.getByRole('button', {name: '关闭图文对照', exact: true}).click(); await expect(content).toBeVisible(); await expect(pane).toBeHidden();
+    await expect(page.locator('.admin-reading-original')).toBeHidden();
+    await page.locator('.overview-project-media > summary').click();
     await expect(page.locator('.admin-reading-original')).toBeVisible();
     assert.deepEqual(errors, []);
   } finally {await browser.close();}
@@ -235,6 +237,7 @@ test('实际App联合渲染：两分期汇总、富文本会议详情保持，�
     for (const name of ['vendor/quill/quill.js', 'rich-text.js', 'rich-editor.js', 'planning-windows.js', 'report-scopes.js', 'baseline-core.js', 'monthly-plans.js', 'monthly-summaries.js', 'reporter-tasks.js', 'completion-review.js', 'report-attachments.js', 'overview-meetings.js', 'admin-plan-overview.js']) {
       await page.addScriptTag({content: readFileSync(new URL(name, web), 'utf8')});
     }
+    await page.clock.setFixedTime(new Date('2026-11-18T06:00:00Z'));
     await page.addScriptTag({content: app});
     await page.evaluate(({imageId}) => {
       const h = window.overviewAudit, period = h.currentPeriod(), start = window.PlanningWindows.periodStart(period), due = window.PlanningWindows.addDays(start, 3);
@@ -276,14 +279,14 @@ test('实际App联合渲染：两分期汇总、富文本会议详情保持，�
       h.dataState.milestones = {ready: true, revision: 0};
       h.attachRich(reports); h.attachRich(milestones); h.attachRich(reporterTasks); h.configureReporter(); h.renderShell();
     }, {imageId});
-    const group = page.locator('.overview-display-group'), engineering = group.locator('.overview-residential-report');
+    const group = page.locator('.overview-display-group'), engineering = group.locator('.overview-profession[data-discipline="工程"]');
     await expect(group).toHaveCount(1); await expect(group).toContainText('2 个实际子项目');
     await expect(engineering.locator('[data-section="plans"]')).toHaveCount(1);
     await expect(engineering.locator('[data-section="plans"] tbody tr')).toHaveCount(2);
     await expect(engineering.locator('[data-section="plans"] tbody tr').nth(0)).toContainText('匿名住宅一期');
     await expect(engineering.locator('[data-section="plans"] tbody tr').nth(1)).toContainText('匿名住宅二期');
     await expect(engineering.locator('[data-section="plans"] .rt-red strong')).toContainText('一期红色加粗进展');
-    await expect(group.locator('.overview-core-nodes')).toContainText('二期设计基准未反馈');
+    await expect(group.locator('.overview-profession[data-discipline="设计"] .overview-core-nodes')).toContainText('二期设计基准未反馈');
     const arrangements = group.locator('.overview-leader-arrangements');
     await expect(arrangements).toHaveCount(1); await expect(engineering.locator('[data-section="meetings"]')).toHaveCount(0);
     await expect(group.locator('.overview-unassigned')).toHaveCount(0);

@@ -1224,7 +1224,7 @@
         return;
       }
     }
-    S.view = S.profile.role === 'viewer' ? (S.profile.viewer_access==='materials'?'projectArchive':S.profile.viewer_scope==='projects'?'managementPlans':'managementCoord') : S.profile.role === 'pm' ? 'form' : isPzo() && myProjects().some(function(p){return isCom(p.id);}) ? 'presCom' : 'pres';
+    S.view = S.profile.role === 'viewer' ? (S.profile.viewer_access==='materials'?'projectArchive':S.profile.viewer_scope==='projects'?'managementPlans':'managementCoord') : S.profile.role === 'pm' ? 'form' : 'pres';
     if(S.profile.role==='viewer'){
       await loadPersonnelAdminAccess();
       if(epoch===dataEpoch)return showPage();
@@ -1290,6 +1290,9 @@
     } catch (error) { return {error:{message:'无法连接服务器，请检查网络后重试。'}}; }
   }
   function canReadArchive() { return S.profile?.status==='approved'; }
+  function canSearchProjectMaterials() {
+    return canReadArchive() && window.PlanningBoot?.projectMaterialSearchTrial === true;
+  }
   function isProjectArchiveView(view) { return view==='projectArchive'; }
   function isProjectPlanView(view) { return view==='mline' || view==='managementProjectPlan'; }
   var MATERIAL_READ_VIEWS={master:'managementArchive',library:'managementLibrary',mline:'managementProjectPlan'};
@@ -1412,10 +1415,8 @@
   function meetingContext() {
     var allowed=!!(S.uid && S.profile && S.profile.status==='approved' && ['ops','president','pzo'].indexOf(S.profile.role)>=0),target=null;
     if(allowed && isManagerOverview()){
-      var commercial=S.ptype==='com',projects=overviewProjects(commercial);
-      if(commercial && S.overviewUI.line)projects=projects.filter(function(project){return overviewBusinessLines(project.id).includes(S.overviewUI.line);});
-      if(!commercial && S.overviewUI.project){var group=overviewProjectGroups().find(function(row){return row.name===S.overviewUI.project;});projects=group?group.projects:[];}
-      if(projects.length)target={kind:'report',type:commercial?'com':'res',projectIds:projects.map(function(project){return String(project.id);}),
+      var selected=overviewSelection(),commercial=selected && selected.commercial;
+      if(selected)target={kind:'report',type:commercial?'com':'res',projectIds:selected.projects.map(function(project){return String(project.id);}),
         period:window.PlanningWindows.periodStart(overviewPeriod()),line:commercial?S.overviewUI.line || '':S.overviewUI.discipline || '',section:'all'};
     }
     var readable=allowed?detailProjects():[];
@@ -1578,6 +1579,16 @@
       projects:function(){return S.materials.archive;},
       knownProject:function(pid){return materialProjects().some(function(project){return project.id===pid;});},
       open:App.openArchiveProject,href:projectArchiveHref});
+    if(window.ProjectMaterialSearch)window.ProjectMaterialSearch.configure({
+      S:S, esc:esc, render:function(){renderShell(true);}, openArchive:App.openArchiveProject,
+      currentProject:function(){
+        var pid=S.materials.project || S.pmProject || S.profile?.project_id;
+        return materialProjects().concat(S.projects).find(function(project){return project.id===pid;}) || pid || '';
+      }
+    });
+    if(window.MonthlySummaryCompletions)window.MonthlySummaryCompletions.configure({
+      onConfirmed:function(){invalidateData(['completions']);}
+    });
     if(window.MonthlyPlans)window.MonthlyPlans.configure({S:S,esc:esc,request:reporterRequest,render:function(){renderShell(true);},toast:toast,canUseResidentialLine:canReportResidentialLine,
       canUseBusinessLine:canReportBizLine,
       flush:snapDraft,saveFormDraft:saveDraft,richCopy:richCopy,richItem:richItem,richCollect:richCollect,loadData:loadData,
@@ -1596,8 +1607,8 @@
       render:function(){renderShell(true);},toast:toast});
     if (window.ProjectPlanStatistics) window.ProjectPlanStatistics.configure({S:S,esc:esc,request:reporterRequest,
       render:function(){renderShell(true);},toast:toast});
-    if(window.AdminPlanOverview)window.AdminPlanOverview.configure({S:S,esc:esc,disciplines:DISCIPLINES,currentPeriod:overviewPeriod,isHistorical:overviewHistorical,
-      residentialGroups:overviewResidentialGroups,nodeHtml:overviewNodeHtml,planHtml:overviewPlanHtml,coordHtml:overviewCoordHtml,
+    if(window.AdminPlanOverview)window.AdminPlanOverview.configure({S:S,esc:esc,disciplines:DISCIPLINES,currentPeriod:overviewPeriod,planMonth:overviewPlanMonth,isHistorical:overviewHistorical,
+      residentialGroups:overviewResidentialGroups,nodeHtml:overviewNodeHtml,planHtml:overviewPlanHtml,coordHtml:overviewCoordHtml,summaryHtml:overviewMonthlySummariesHtml,
       otherHtml:overviewOtherHtml,notesHtml:overviewNotesHtml,legacyHtml:overviewLegacyHtml,reportHistoryButton:reportHistoryButton,
       foldAttrs:overviewFoldAttrs,foldHint:overviewFoldHint,projectDetailButton:projectDetailButton,drawingHtml:overviewDrawingHtml,filesHtml:overviewReportFilesHtml,
       unassignedHtml:function(pid,commercial){var rows=window.PlanningWindows?window.PlanningWindows.scopedMilestones(S.milestones,{projectId:pid,commercial:commercial,
@@ -1754,7 +1765,7 @@
       var selected=professionalOverviewReport();
       return {report_ids:selected?[String(selected.id)]:[]};
     }
-    if(isManagerOverview())return {report_ids:overviewReports(S.view!=='pres').map(function(r){return String(r.id);}).sort()};
+    if(isManagerOverview())return {report_ids:overviewSelectedReports(overviewSelection()).map(function(r){return String(r.id);}).sort()};
     var reports=(S.reports || []).filter(function(r){
       return S.view==='detail'?(window.ReportScopes?window.ReportScopes.matchesProject(r,S.detailPid):r.project_id===S.detailPid) && reportInPeriod(r,S.detailPeriod || currentPeriod()):pmHistoryReports().indexOf(r)>=0;
     });
@@ -1841,6 +1852,7 @@
       if(S.archiveOnly || S.profile.role==='viewer')return [];
       return materialRoute('master',S.materials.project)==='master'?['projects','pms','master','phases','drawings']:['projects','pms'];
     }
+    if(S.view==='projectMaterialSearch')return [];
     if(S.profile.role==='viewer')return current?.v==='projectPersonnel'?['projectPersonnel']:[];
     if(isManagementReadView(S.view))return [];
     var common = ['projects','reportScopes'];
@@ -2002,7 +2014,7 @@
         ? window.PlanningBoot.ensureReporter(S.view === 'master' || S.view === 'detail' && S.detailTab === 'data' ? 'master' : S.view)
         : window.PlanningBoot && window.PlanningBoot.ensureReporter && S.view==='detail' && (!S.detailTab || ['report','history'].indexOf(S.detailTab)>=0)
           ? window.PlanningBoot.ensureReporter('history') : Promise.resolve(),
-        window.PlanningBoot && window.PlanningBoot.ensureWorkflow && (S.profile && S.profile.role === 'pm' && !archiveView || isManagerOverview() || S.view === 'completion' || S.view === 'coord' || S.view === 'detail' && (!S.detailTab || ['report','history'].indexOf(S.detailTab)>=0))
+        window.PlanningBoot && window.PlanningBoot.ensureWorkflow && (S.profile && S.profile.role === 'pm' && !archiveView && S.view!=='projectMaterialSearch' || isManagerOverview() || S.view === 'completion' || S.view === 'coord' || S.view === 'detail' && (!S.detailTab || ['report','history'].indexOf(S.detailTab)>=0))
           ? window.PlanningBoot.ensureWorkflow(S.profile && S.profile.role==='pm' || isManagerOverview() || S.view==='detail') : Promise.resolve(),
         window.PlanningBoot && window.PlanningBoot.ensureAdmin && isPlanningManager() && !isPzo() && (overview==='master' && S.profile.role==='ops' || S.view==='master' || S.view==='detail' && S.detailTab==='data')
           ? window.PlanningBoot.ensureAdmin() : Promise.resolve(),
@@ -2020,6 +2032,7 @@
           ? window.PlanningBoot.ensureAdminPlans() : Promise.resolve(),
         window.PlanningBoot && window.PlanningBoot.ensureProjectLibrary && archiveView && materialRoute('library',S.materials.project) ? window.PlanningBoot.ensureProjectLibrary() : Promise.resolve(),
         window.PlanningBoot && window.PlanningBoot.ensureProjectArchive && archiveView ? window.PlanningBoot.ensureProjectArchive() : Promise.resolve(),
+        S.view==='projectMaterialSearch' && canSearchProjectMaterials() ? window.PlanningBoot.ensureProjectMaterialSearch() : Promise.resolve(),
         window.PlanningBoot && window.PlanningBoot.ensureWeeklyCollaboration && S.view==='weeklyCollaborationSettings'
           ? window.PlanningBoot.ensureWeeklyCollaboration(false) : Promise.resolve(),
         window.PlanningBoot && window.PlanningBoot.ensureManagementReader && (overview==='managementArchive' || isManagementReadView(S.view)) ? window.PlanningBoot.ensureManagementReader() : Promise.resolve(),
@@ -4070,6 +4083,10 @@
     return isPlanningManager() && ['pres','presCom','presPzo'].indexOf(S.view)>=0;
   }
   function overviewPeriod() { return S.overviewUI.period || currentPeriod(); }
+  function overviewPlanMonth() {
+    var windows=window.PlanningWindows, start=windows && windows.periodStart(overviewPeriod());
+    return start ? windows.addDays(start,6).slice(0,7) : '';
+  }
   function overviewHistorical() {
     return !!(window.PlanningWindows && !window.PlanningWindows.samePeriod(overviewPeriod(),currentPeriod()));
   }
@@ -4084,7 +4101,7 @@
   }
   function overviewReports(commercial) {
     var reports=(S.reports || []).filter(function(r){
-      return isCom(r.project_id)===commercial && (window.PlanningWindows?window.PlanningWindows.samePeriod(r.period,overviewPeriod(),r.submitted_at || r.created_at):r.period===overviewPeriod());
+      return isCom(r.project_id)===commercial && (window.PlanningWindows?window.PlanningWindows.samePeriod(r.scope_week || r.period,overviewPeriod(),r.submitted_at || r.created_at):r.period===overviewPeriod());
     }).sort(function(a,b){return String(a.author_name || '').localeCompare(String(b.author_name || ''),'zh-CN') || Number(a.id)-Number(b.id);});
     return !commercial && window.MonthlyPlans?window.MonthlyPlans.residentialReports(reports,S.overviewUI.discipline,S.members,S.monthlyPlans):reports;
   }
@@ -4116,7 +4133,7 @@
   function overviewNodeHtml(reports,pid,line,commercial,projectIds) {
     if(!(projectIds || [pid]).some(projectBaselineEnabled))return '';
     if(!window.BaselineCore)return '<p class="notice err" role="alert">项目基准节点组件读取失败，请刷新重试。</p>';
-    var discipline=!commercial && S.overviewUI.discipline || line,selected=!commercial && !!S.overviewUI.discipline;
+    var discipline=!commercial && S.overviewUI.discipline || line,selected=!commercial && !!discipline;
     return window.BaselineCore.coreHtml(Object.assign({projectId:pid,projectIds:projectIds,commercial:commercial,line:line,bizLine:line,discipline:discipline,allScopes:!!projectIds && !selected,
       unassignedOnly:commercial && line===null || selected && discipline==='__unassigned__',includeUnassigned:!!projectIds && !selected,
       showWindow:true,period:overviewPeriod(),window:overviewRollingWindow(reports)},commercial?{}:{keyOnly:false}));
@@ -4128,10 +4145,15 @@
   }
   function overviewPlanHtml(reports,_pid,_line,commercial,scopeOptions) {
     if(typeof commercial==='boolean' && window.MonthlyPlans && window.MonthlyPlans.projectReports){
-      var start=window.PlanningWindows.periodStart(overviewPeriod());
+      var month=overviewPlanMonth();
       var selectedScope=scopeOptions && !Array.isArray(scopeOptions)?scopeOptions:null;
-      reports=window.MonthlyPlans.projectReports({plans:S.monthlyPlans,reports:reports,projectIds:selectedScope?selectedScope.projectIds:[_pid],
-        scope_id:selectedScope && selectedScope.scope_id,line:selectedScope?selectedScope.line:commercial?_line:S.overviewUI.discipline,month:start && start.slice(0,7),includeUnsubmitted:!overviewHistorical()});
+      var matchingReports=reports.filter(function(report){
+        var biz=report.biz || {},plan=(S.monthlyPlans || []).find(function(row){return row.id===biz.monthly_plan_id;});
+        var savedMonth=biz.monthly_plan_month || plan?.plan_month || window.PlanningWindows.periodStart(report.scope_week || report.period,report.submitted_at || report.created_at);
+        return String(savedMonth || '').slice(0,7)===month;
+      });
+      reports=window.MonthlyPlans.projectReports({plans:S.monthlyPlans,reports:matchingReports,projectIds:selectedScope?selectedScope.projectIds:[_pid],
+        scope_id:selectedScope && selectedScope.scope_id,line:selectedScope?selectedScope.line:commercial?_line:S.overviewUI.discipline,month:month,includeUnsubmitted:!overviewHistorical()});
     }
     if(selectedScope && !selectedScope.scope_id)reports.sort(function(a,b){return selectedScope.projectIds.indexOf(a.project_id)-selectedScope.projectIds.indexOf(b.project_id);});
     return overviewSavedPlanHtml(reports,commercial);
@@ -4423,21 +4445,20 @@
       +' ontoggle="'+esc('App.overviewToggle('+JSON.stringify(key)+',this.open)')+'"';
   }
   function overviewFoldHint() { return '<span class="overview-fold-hint" aria-hidden="true"><span class="when-closed">展开</span><span class="when-open">收起</span></span>'; }
-  function overviewFilterHtml(commercial) {
-    var selected=commercial?S.overviewUI.line:S.overviewUI.project;
-    var choices=commercial?overviewBusinessChoices(overviewProjects(true)).map(function(line){return {id:line,name:line};}):overviewProjectGroups().map(function(group){return {id:group.name,name:group.name};});
+  function overviewFilterHtml() {
+    var choices=overviewChoices(), group=overviewSelection(choices);
+    var commercial=group && group.commercial, selected=commercial?S.overviewUI.line:S.overviewUI.discipline;
+    var lines=commercial?overviewBusinessChoices(group.projects):overviewDisciplineChoices(group);
     var selectedPeriod=window.PlanningWindows?window.PlanningWindows.periodStart(overviewPeriod()):overviewPeriod();
     return '<div class="overview-filter no-print"><label for="overviewPeriod">查看周期</label><select id="overviewPeriod" onchange="App.overviewPeriod(this.value)">'
       +overviewPeriods().map(function(period){return '<option value="'+esc(period.id)+'"'+(selectedPeriod===period.id?' selected':'')+'>'+esc(period.label)+'</option>';}).join('')+'</select></div>'
-      +'<div class="overview-filter no-print"><label for="overviewFilter">'+(commercial?'筛选专业':'筛选项目')+'</label>'
-      +'<select id="overviewFilter" onchange="App.overviewFilter(this.value)"><option value="">'+(commercial?'全部专业':'全部住宅项目')+'</option>'
-      +choices.map(function(item){return '<option value="'+esc(item.id)+'"'+(selected===item.id?' selected':'')+'>'+esc(item.name)+'</option>';}).join('')+'</select></div>'
-      +(!commercial?'<div class="overview-filter no-print"><label for="overviewDiscipline">筛选专业</label><select id="overviewDiscipline" onchange="App.overviewDiscipline(this.value)"><option value="">全部专业</option>'+overviewDisciplineChoices().map(function(line){return '<option value="'+esc(line)+'"'+(S.overviewUI.discipline===line?' selected':'')+'>'+esc(line==='__unassigned__'?'未归专业':line)+'</option>';}).join('')+'</select></div>':'')
+      +'<div class="overview-filter no-print"><label for="overviewFilter">筛选项目</label><select id="overviewFilter" onchange="App.overviewFilter(this.value)">'
+      +choices.map(function(row){return '<option value="'+esc(row.projects[0].id)+'"'+(group===row?' selected':'')+'>'+esc(row.name)+'</option>';}).join('')+'</select></div>'
+      +'<div class="overview-filter no-print"><label for="overviewDiscipline">筛选专业</label><select id="overviewDiscipline" onchange="App.overviewDiscipline(this.value)"><option value="">全部专业</option>'+lines.map(function(line){return '<option value="'+esc(line)+'"'+(selected===line?' selected':'')+'>'+esc(line==='__unassigned__'?'未归专业':line)+'</option>';}).join('')+'</select></div>'
       +'<div class="overview-expand-actions no-print"><button type="button" class="btn ghost sm" onclick="App.overviewExpandAll(true)">展开全部</button><button type="button" class="btn ghost sm" onclick="App.overviewExpandAll(false)">收起全部</button></div>';
   }
-  function overviewDisciplineChoices() {
-    var groups=overviewProjectGroups().filter(function(group){return !S.overviewUI.project || group.name===S.overviewUI.project;}),ids=[];
-    groups.forEach(function(group){group.projects.forEach(function(project){ids.push(project.id);});});
+  function overviewDisciplineChoices(group) {
+    var ids=group?group.projects.map(function(project){return project.id;}):[];
     var lines=[];
     function add(line){if(line && line!=='综合' && line!=='综合 / 未指定专业' && line!=='__unassigned__' && lines.indexOf(line)<0)lines.push(line);}
     ids.forEach(function(pid){Object.keys(overviewResidentialGroups(pid,S.reports.filter(function(r){return r.project_id===pid;}))).concat(projectReportingLines(pid)).forEach(add);});
@@ -4451,6 +4472,21 @@
   function overviewProjectGroups(){
     var projects=overviewProjects(false);
     return window.ReportScopes?window.ReportScopes.groupProjects(projects,S.reportScopes,overviewPeriod(),null,S.reports):window.PlanningWindows?window.PlanningWindows.groupProjects(projects):projects.map(function(p){return {name:p.name,projects:[p]};});
+  }
+  function overviewChoices(){
+    return overviewProjectGroups().concat(overviewProjects(true).map(function(project){return {name:project.name,projects:[project],commercial:true};}));
+  }
+  function overviewSelection(choices){
+    choices=choices || overviewChoices();
+    return choices.find(function(group){return group.projects.some(function(p){return p.id===S.overviewUI.project;});}) || choices[0];
+  }
+  function overviewSelectedReports(group){
+    if(!group)return [];
+    var ids=group.projects.map(function(project){return project.id;});
+    return overviewReports(!!group.commercial).filter(function(report){
+      return ids.includes(report.project_id) && (!group.commercial || !S.overviewUI.line || report.line===S.overviewUI.line)
+        && (!report.report_scope_id || Array.isArray(report.scope_project_ids) && report.scope_project_ids.every(function(id){return ids.includes(id);}));
+    });
   }
   function overviewProjectHtml(p,rows,commercial,initial) {
     var content='',knownLines=[];
@@ -4481,40 +4517,61 @@
     return '<details class="card overview-project" data-project-id="'+esc(p.id)+'"'+overviewFoldAttrs('project',p.id,'',initial || commercial)+'><summary class="overview-project-head"><span class="overview-project-name">'+esc(p.name)+'</span>'
       +'<span class="muted">'+(commercial?'商业 · '+(S.overviewUI.line || knownLines.length+' 个专业模块'):'住宅 · 分专业填报')+' · 本期 '+rows.length+' 份填报</span>'+overviewFoldHint()+'</summary>'
       +'<div class="overview-project-tools">'+projectDetailButton(p.id)+'</div>'
+      +overviewMonthlySummariesHtml([p],commercial)
       +(window.AdminPlanOverview?window.AdminPlanOverview.layout({key:'project:'+p.id,projects:[p],reports:rows,content:content+notes,sidebar:overviewDrawingHtml(p.id)+overviewReportFilesHtml(rows,commercial)}):'<div class="overview-project-layout"><div class="overview-project-content">'+content
       +notes+'</div><div class="overview-side-stack">'+overviewDrawingHtml(p.id)+overviewReportFilesHtml(rows,commercial)+'</div></div>')+'</details>';
   }
-  function viewPlanOverview(commercial) {
-    var list=overviewProjects(commercial),reports=overviewReports(commercial);
-    if(commercial && S.overviewUI.line)list=list.filter(function(project){return overviewBusinessLines(project.id).includes(S.overviewUI.line);});
-    if(!commercial && S.overviewUI.project && !overviewProjectGroups().some(function(g){return g.name===S.overviewUI.project;}))S.overviewUI.project='';
-    if(!commercial && S.overviewUI.project){var selectedGroup=overviewProjectGroups().filter(function(g){return g.name===S.overviewUI.project;})[0];list=selectedGroup?selectedGroup.projects:[];}
-    var visibleReports=reports.filter(function(r){return list.some(function(p){return p.id===r.project_id;}) && (!commercial || !S.overviewUI.line || r.line===S.overviewUI.line);});
-    var displayGroups=!commercial && window.ReportScopes?window.ReportScopes.groupProjects(list,S.reportScopes,overviewPeriod(),null,S.reports):window.PlanningWindows?window.PlanningWindows.groupProjects(list):list.map(function(p){return {name:p.name,projects:[p]};});
-    return '<div class="plan-overview" data-project-type="'+(commercial?'com':'res')+'"><div class="overview-context"><span>'+list.length+' 个子项目 · '+visibleReports.length+' 份所选周期填报</span></div>'
+  function viewPlanOverview() {
+    var group=overviewSelection();
+    if(!group)return '<div class="card empty">暂无可查看的项目。</div>';
+    var commercial=!!group.commercial,list=group.projects,reports=overviewSelectedReports(group);
+    return '<div class="plan-overview" data-project-type="'+(commercial?'com':'res')+'"><div class="overview-context"><span>'+esc(overviewPlanMonth())+' 工作计划 · '+reports.length+' 份所选周期填报</span></div>'
       +(S.profile.role==='ops'?'<div class="actions" style="margin-bottom:12px"><button type="button" class="btn primary" onclick="App.openAdminPlans('+(commercial?'true':'false')+')">批量导入计划</button></div>':'')
       +(overviewHistorical()?'<p class="notice overview-history-note">往期填报只读，内容按当期保存记录展示。'+(list.some(function(p){return projectBaselineEnabled(p.id);})?'基准节点按所选周期筛选。':'')+'</p>':'')
-      +overviewMonthlySummariesHtml(list,commercial)
-      +((!commercial && window.AdminPlanOverview?displayGroups.map(function(g,i){return window.AdminPlanOverview.residential(g,reports,i===0);}):list.map(function(p,i){return overviewProjectHtml(p,reports.filter(function(r){return r.project_id===p.id;}),commercial,i===0);})).join('') || '<div class="card empty">暂无'+(commercial?'商业':'住宅')+'项目。</div>')+'</div>';
+      +(!commercial && window.AdminPlanOverview?window.AdminPlanOverview.residential(group,reports,true):list.map(function(p){return overviewProjectHtml(p,reports.filter(function(r){return r.project_id===p.id;}),commercial,true);}).join(''))+'</div>';
   }
-  function viewPres() { return viewPlanOverview(false); }
-  function viewPresCom() { return viewPlanOverview(true); }
-  function viewPresPzo() { return viewPlanOverview(true); }
+  function viewPres() { return viewPlanOverview(); }
+  function viewPresCom() { return viewPlanOverview(); }
+  function viewPresPzo() { return viewPlanOverview(); }
 
-  function overviewSummaryMonth(){
-    var value=window.PlanningWindows?window.PlanningWindows.periodStart(overviewPeriod()):overviewPeriod();
-    return /^\d{4}-\d{2}-\d{2}$/.test(value || '')?value.slice(0,7):'';
+  function overviewSummarySelectionKey(){
+    var group=overviewSelection();
+    return JSON.stringify([overviewPlanMonth(),group?group.projects.map(function(project){return project.id;}).sort():[]]);
+  }
+  function overviewSummaryMonth(defaultOnly){
+    var planMonth=overviewPlanMonth();
+    if(!planMonth)return '';
+    var chosen=!defaultOnly && S.overviewUI.summaryMonths?.[overviewSummarySelectionKey()];
+    if(chosen)return chosen;
+    var previous=new Date(planMonth+'-01T00:00:00Z');previous.setUTCMonth(previous.getUTCMonth()-1);
+    return previous.toISOString().slice(0,7);
   }
   function overviewMonthlySummariesHtml(projects,commercial){
     var state=dataState.monthlySummaries,month=overviewSummaryMonth();
     if(!state && !window.MonthlySummaries)return '';
-    var options={projects:projects,projectIds:projects.map(function(project){return project.id;}),month:month,line:commercial?S.overviewUI.line:S.overviewUI.discipline};
-    if(state && state.ready && !state.error && state.scope===month && window.MonthlySummaries && !window.MonthlySummaries.select(S.monthlySummaries,options).length)return '';
+    var options={projects:projects,projectIds:projects.map(function(project){return project.id;}),month:month,line:commercial?S.overviewUI.line:S.overviewUI.discipline,overview:true};
+    var selected=state && state.ready && !state.error && state.scope===month && window.MonthlySummaries?
+      window.MonthlySummaries.select(S.monthlySummaries,options):[];
+    var mayReview=S.profile?.role==='ops' && S.profile.status==='approved' && !!window.MonthlySummaryCompletions;
     var content=state && state.error?'<p class="notice err" role="alert">月度汇总读取失败：'+esc(state.error)+'</p>'
       : !state || !state.ready || state.scope!==month?'<p class="muted" role="status">正在读取所选月份的月度汇总…</p>'
       : !window.MonthlySummaries?'<p class="notice err" role="alert">月度汇总组件未加载，请刷新重试。</p>'
-      : window.MonthlySummaries.html(S.monthlySummaries,options);
-    return '<section class="card monthly-summary-section" data-summary-month="'+esc(month)+'"><div class="cardbody"><h3>月度完成情况 · '+esc(month)+'</h3>'+content+'</div></section>';
+      : selected.map(function(summary){
+        return window.MonthlySummaries.html([summary],options)+(mayReview?
+          '<button type="button" class="btn sm" aria-expanded="false" data-summary-id="'+esc(summary.id)+'" onclick="MonthlySummaryCompletions.toggle(this)">核对并办理月度销项</button><div hidden></div>':'');
+      }).join('');
+    if (state?.ready && state.scope===month) {
+      content+=window.MeetingView?.historicalSummaryHtml?.({
+        projects:projects,month:month,line:options.line,commercial:commercial,summaries:selected,
+        reports:dataState.reports?.ready?S.reports:[], plans:dataState.monthlyPlans?.ready?S.monthlyPlans:[], people:S.members
+      }) || '';
+      if(dataState.reports?.error || dataState.monthlyPlans?.error)
+        content+='<p class="notice err" role="alert">部分历史周报或确认计划读取失败，请刷新重试。</p>';
+    }
+    if(!content)content='<p class="muted">该项目及专业在所选月份没有月度汇总、已提交周报或已确认事项。</p>';
+    return '<details class="card monthly-summary-section" data-summary-month="'+esc(month)+'"'+overviewFoldAttrs('monthly-summary',JSON.stringify(options.projectIds.slice().sort()),'',false)+'>'+
+      '<summary>月度完成情况 · '+esc(month)+'</summary><div class="cardbody">'+
+      '<label class="monthly-summary-picker">完成汇总月份 <input type="month" value="'+esc(month)+'" onchange="App.overviewSummarySelect(this.value)"></label>'+content+'</div></details>';
   }
 
   /* ============ 我的条线（专业条线视图） ============ */
@@ -5380,24 +5437,16 @@
       {k:'projectArchive',v:'projectArchive',label:'项目资料',group:'projects'},
       {k:'mline',v:'mline',label:'项目计划',group:'projects',hidden:!canUseProjectPlan()}
     ] : [];
+    if(canSearchProjectMaterials())archiveItems.unshift({k:'projectMaterialSearch',v:'projectMaterialSearch',label:'资料搜索',group:'projects'});
     if(S.archiveOnly)return archiveItems.concat(managementNavItems().filter(function(item){return item.k==='managementProjectPlan' && canReadManagement();}));
     if(role==='viewer')return managementNavItems().concat(S.personnelAdminProjects.length?[
       {k:'projectPersonnel',v:'projectPersonnel',label:'本项目人员',group:'settings'},
       {k:'weeklyCollaborationSettings',v:'weeklyCollaborationSettings',label:'周报协同设置',group:'settings'}
     ]:[],archiveItems);
-    if(role==='pzo'){
-      var assignedProjects=myProjects();
-      items=[{k:'pres',v:'pres',pt:'res',label:'住宅计划总览',group:'overview'},
-        {k:'presCom',v:'presCom',pt:'com',label:'商业计划总览',group:'overview'}].filter(function(item){
-          return !assignedProjects.length || assignedProjects.some(function(p){return (isCom(p.id)?'com':'res')===item.pt;});
-        });
-    }
-    else if(role==='president') items=[
-      {k:'pres',v:'pres',pt:'res',label:'住宅计划总览',group:'overview'},
-      {k:'presCom',v:'presCom',pt:'com',label:'商业计划总览',group:'overview'}];
-    else if(isReviewer()) items=opsNav().filter(function(item){return ['board','boardCom','presPzo','dual','nodes','nodesCom','master'].indexOf(item.k)<0;}).map(function(item){
-      var groups={pres:'overview',presCom:'overview',coord:'collaboration',completion:'collaboration',completionStats:'analysis',meetings:'collaboration',master:'projects',lineAdm:'settings',members:'settings'};
-      var labels={pres:'住宅计划总览',presCom:'商业计划总览',master:'项目概况',members:'成员与权限',lineAdm:'节点归属设置',coord:'协调需求',completion:'完成与延期审核',meetings:'会议管理'};
+    if(role==='pzo' || role==='president') items=[{k:'pres',v:'pres',label:'项目计划总览',group:'overview'}];
+    else if(isReviewer()) items=opsNav().filter(function(item){return ['board','boardCom','presCom','presPzo','dual','nodes','nodesCom','master'].indexOf(item.k)<0;}).map(function(item){
+      var groups={pres:'overview',coord:'collaboration',completion:'collaboration',completionStats:'analysis',meetings:'collaboration',master:'projects',lineAdm:'settings',members:'settings'};
+      var labels={pres:'项目计划总览',master:'项目概况',members:'成员与权限',lineAdm:'节点归属设置',coord:'协调需求',completion:'完成与延期审核',meetings:'会议管理'};
       return Object.assign({},item,{group:groups[item.k],label:labels[item.k] || item.label});
     });
     else items=[{k:'form',v:'form',label:'本期填报',group:'form'},
@@ -5408,7 +5457,7 @@
       items.splice(analysisIndex<0?items.length:analysisIndex,0,{k:'projectPlanStats',v:'projectPlanStats',label:'项目计划统计',title:'项目计划统计',group:'analysis'});
     }
     if(role==='ops'){
-      items.splice(items.findIndex(function(item){return item.k==='presCom';})+1,0,{k:'adminPlans',v:'adminPlans',label:'批量导入计划',title:'代填与批量导入计划',group:'overview'});
+      items.splice(items.findIndex(function(item){return item.k==='pres';})+1,0,{k:'adminPlans',v:'adminPlans',label:'批量导入计划',title:'代填与批量导入计划',group:'overview'});
       items.push({k:'reportingProfessions',v:'reportingProfessions',label:'汇报专业设置',group:'settings'});
       items.push({k:'weeklyCollaborationSettings',v:'weeklyCollaborationSettings',label:'周报协同设置',group:'settings'});
     }
@@ -5495,12 +5544,14 @@
     var current=navs.filter(function(t){return t.k===S.view;})[0];
     var group=current?current.group:(rev?'overview':'projects');
     var groupInfo=groups.filter(function(t){return t.key===group;})[0] || groups[0];
-    S.ptype=current && current.pt || (S.view==='detail' && isCom(S.detailPid)?'com':'res');
+    S.ptype=isManagerOverview()?(overviewSelection()?.commercial?'com':'res'):current && current.pt || (S.view==='detail' && isCom(S.detailPid)?'com':'res');
     var body='', view=current && current.v, managementRead=isManagementReadView(S.view), archiveRead=isProjectArchiveView(S.view), projectPlan=isProjectPlanView(S.view);
-    var materials=archiveRead || projectPlan;
+    var searchRead=view==='projectMaterialSearch';
+    var materials=archiveRead || projectPlan || searchRead;
     if(view==='weeklyCollaborationSettings')body='<div data-weekly-collaboration></div>';
     else if(view==='projectPersonnel')body=viewMembers(true);
     else if(archiveRead)body=viewProjectMaterials();
+    else if(view==='projectMaterialSearch')body=window.ProjectMaterialSearch?.html() || '';
     else if(projectPlan && !S.materials.project)body='<div class="card empty">没有可查看的项目计划。</div>';
     else if(S.profile.role==='viewer' && !managementRead)body='<div class="card empty">没有管理查看权限，请联系管理员。</div>';
     else if(managementRead)body=window.ManagementReader?window.ManagementReader.html(S.view):'<div class="card empty">正在加载只读资料…</div>';
@@ -5542,8 +5593,8 @@
       +'<button class="btn ghost sm" onclick="App.printPage()">打印 / PDF</button><button class="btn ghost sm" onclick="App.reload()">刷新数据</button>';
     markPMRenderedScope();
     render('<div class="app planning-shell'+(rev?' manager-shell':'')+'"><header class="planning-header"><a class="planning-brand" href="#" onclick="return false"><img src="' + assetUrl('logo.png') + '" alt="正弘置业"><b>工程建设数字化服务平台</b></a>'
-      +'<nav class="planning-mainnav" aria-label="主导航">'+primary+'</nav>'+(!rev?'<div class="planning-header-tools">'+right+'</div>':'')+'<div class="planning-identity"><span class="nm">'+esc(S.profile.name || '')+'</span><span class="rl">'+esc(ROLE_LABEL[S.profile.role] || '')+'</span><button type="button" onclick="App.logout()">退出登录</button></div></header>'
-      +secondary+'<div class="work">'+(rev?'<header class="topbar"><div class="tb-main"></div><div class="tb-right">'+right+'</div></header>':'')+'<main>'+(rev && isManagerOverview()?'<div id="meeting-controller-mount"></div>':'')+body+'</main></div></div>'
+      +'<nav class="planning-mainnav" aria-label="主导航">'+primary+'</nav>'+(!rev && !searchRead?'<div class="planning-header-tools">'+right+'</div>':'')+'<div class="planning-identity"><span class="nm">'+esc(S.profile.name || '')+'</span><span class="rl">'+esc(ROLE_LABEL[S.profile.role] || '')+'</span><button type="button" onclick="App.logout()">退出登录</button></div></header>'
+      +secondary+'<div class="work">'+(rev && !searchRead?'<header class="topbar"><div class="tb-main"></div><div class="tb-right">'+right+'</div></header>':'')+'<main>'+(rev && isManagerOverview()?'<div id="meeting-controller-mount"></div>':'')+body+'</main></div></div>'
       +(!managementRead && !archiveRead && window.CompletionReview?window.CompletionReview.overlayHtml():''),keepScroll);
     if(archiveRead)window.ProjectArchive?.afterRender();
     if(S.view==='form' && !window.MonthlySummaries && window.PlanningBoot && window.PlanningBoot.ensureMonthlySummaries) {
@@ -5581,24 +5632,33 @@
       if(!isManagerOverview() || !Object.prototype.hasOwnProperty.call(S.overviewUI.open,key))return;
       S.overviewUI.open[key]=!!open;
     },
+    overviewSummarySelect:function(month){
+      if (!isManagerOverview() || month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+      captureBriefDrafts();
+      if(window.OverviewMeetings)window.OverviewMeetings.capture(true);
+      if(!S.overviewUI.summaryMonths)S.overviewUI.summaryMonths={};
+      S.overviewUI.summaryMonths[overviewSummarySelectionKey()]=month;
+      return showPage(false);
+    },
     overviewFilter:function(value){
       if(!isManagerOverview())return;
-      var commercial=S.ptype==='com';
-      if(value && (commercial?!overviewBusinessChoices(overviewProjects(true)).includes(value):!overviewProjectGroups().some(function(g){return g.name===value;})))return;
+      var group=overviewChoices().find(function(choice){return choice.projects[0].id===value;});
+      if(!group)return;
       captureBriefDrafts();
-      S.overviewUI[commercial?'line':'project']=value;
-      if(!commercial)S.overviewUI.discipline='';
-      if(!commercial && value)S.overviewUI.open[overviewFoldKey('project','group:'+value,'')]=true;
-      if(value)overviewProjects(commercial).forEach(function(p){
-        if(!commercial && (p.display_group || p.name)!==value)return;
-        S.overviewUI.open[overviewFoldKey('project',p.id,'')]=true;
-        if(commercial)S.overviewUI.open[overviewFoldKey('profession',p.id,value)]=true;
-      });
-      renderShell(true);
+      if(window.OverviewMeetings)window.OverviewMeetings.capture(true);
+      S.overviewUI.project=value;
+      S.overviewUI.line='';S.overviewUI.discipline='';
+      return showPage(false);
     },
     overviewDiscipline:function(value){
-      if(!isManagerOverview() || S.ptype==='com' || value && overviewDisciplineChoices().indexOf(value)<0)return;
-      captureBriefDrafts();S.overviewUI.discipline=value;renderShell(true);
+      if(!isManagerOverview())return;
+      var group=overviewSelection();
+      if(!group || value && !(group.commercial?overviewBusinessChoices(group.projects):overviewDisciplineChoices(group)).includes(value))return;
+      captureBriefDrafts();
+      if(window.OverviewMeetings)window.OverviewMeetings.capture(true);
+      S.overviewUI[group.commercial?'line':'discipline']=value;
+      if(value && group.commercial)S.overviewUI.open[overviewFoldKey('profession',group.projects[0].id,value)]=true;
+      return showPage(false);
     },
     overviewPeriod:async function(value){
       if(!isManagerOverview() || !overviewPeriods().some(function(period){return period.id===value;}))return;
@@ -5627,7 +5687,11 @@
     },
     section: async function(group) {
       if (attachmentBusy()) return;
-      if(group==='projects')return App.view('projectArchive',{project:'',item:''});
+      if(group==='projects'){
+        return canSearchProjectMaterials()
+          ? App.view('projectMaterialSearch')
+          : App.view('projectArchive',{project:'',item:''});
+      }
       var items=planningNavItems().filter(function(item){return item.group===group;});
       if(!items.length)return;
       var preferred=group==='overview'?'pres':null;
@@ -5733,18 +5797,23 @@
     obLine: function (v) { S.obLine = v; },
     openAdminPlans: async function (commercial) {
       if(!S.profile || S.profile.role!=='ops')return;
-      var list=overviewProjects(!!commercial),selected=null;
-      if(!commercial && S.overviewUI.project){var group=overviewProjectGroups().find(function(row){return row.name===S.overviewUI.project;});list=group?group.projects:[];}
-      var groups=!commercial && window.ReportScopes?window.ReportScopes.groupProjects(list,S.reportScopes,overviewPeriod(),null,S.reports):list.map(function(project){return {projects:[project]};});
-      if(groups.length===1)selected=groups[0].projects[0];
-      S.adminPlanSeed={type:commercial?'com':'res',mode:'excel',project_id:selected && selected.id || '',month:(window.PlanningWindows && window.PlanningWindows.periodStart(overviewPeriod()) || '').slice(0,7)};
+      var group=overviewSelection(),selected=group && group.projects[0];
+      S.adminPlanSeed={type:commercial?'com':'res',mode:'excel',project_id:selected && selected.id || '',month:overviewSummaryMonth(true)};
       return App.view('adminPlans');
     },
     view: async function (v, archiveTarget, materialProject) {
       if (attachmentBusy()) return;
+      if((v==='presCom' || v==='presPzo') && S.profile && isPlanningManager()){
+        var commercial=overviewChoices().find(function(group){return group.commercial;});
+        if(!commercial)return;
+        S.overviewUI.project=commercial.projects[0].id;
+        S.overviewUI.discipline='';S.overviewUI.line='';
+        v='pres';
+      }
       if(['master','library','managementArchive','managementLibrary'].includes(v))v='projectArchive';
       if(isProjectPlanView(v) && materialProject && !projectBaselineEnabled(materialProject))v='projectArchive';
       if(isProjectPlanView(v) && !canUseProjectPlan())return;
+      if(v==='projectMaterialSearch' && !canSearchProjectMaterials())return;
       if((isProjectArchiveView(v) || S.archiveOnly || S.profile?.role==='viewer') && (!S.profile || !planningNavItems().some(function(item){return item.k===v;})))return;
       function updateView(target) {
         if(target!=='projectArchive' || materialProject && materialProject!==S.materials.project){

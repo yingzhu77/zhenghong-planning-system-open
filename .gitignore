@@ -365,3 +365,12 @@
 !/web/project-archive.js
 !/web/project-archive.css
 !/tests/project-archive.test.mjs
+!/db/058-project-material-search.sql
+!/db/059-monthly-summary-completions.sql
+!/server/project-material-search.mjs
+!/server/monthly-summary-completions.mjs
+!/web/project-material-search.js
+!/web/project-material-search.css
+!/web/monthly-summary-completions.js
+!/tests/project-material-search.test.mjs
+!/tests/monthly-summary-completions.test.mjs

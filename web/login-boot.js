@@ -1,7 +1,7 @@
 /* Hydrate the existing login shell without discarding early user input. */
 (function (global) {
   'use strict';
-  var assets = JSON.parse(document.getElementById('planning-assets').textContent), monthlySummariesPromise = null;
+  var assets = JSON.parse(document.getElementById('planning-assets').textContent), monthlySummariesPromise = null, meetingViewPromise = null;
   var ready = false, pending = null, editorPromise = null, adminPromise = null, adminPlansPromise = null, overviewPromise = null, statisticsPromise = null, planStatisticsPromise = null, managementPromise = null, monthlyPromise = null, libraryPromise = null, passwordPromise = null, planningAIPromise = null, reporterPromises = {}, workflowPromises = {};
   var shell = document.querySelector('[data-initial-login]');
   function act(action, value) {
@@ -37,7 +37,12 @@
     });
   }
   var cloud = global.WorkBuddyCloud.createWorkBuddyCloud();
+  function ensureMeetingView() {
+    if (!meetingViewPromise) meetingViewPromise=script(assets['meeting-view.js']).catch(function(error){meetingViewPromise=null;throw error;});
+    return meetingViewPromise;
+  }
   global.PlanningBoot = {
+    projectMaterialSearchTrial: document.querySelector('meta[name="project-material-search-trial"]')?.content === 'true',
     assets: assets,
     ensureMonthlySummaries: function () {
       if (!monthlySummariesPromise) monthlySummariesPromise = script(assets['monthly-summaries.js']).catch(function (error) {
@@ -46,7 +51,7 @@
       return monthlySummariesPromise;
     },
     ensureMeetingController: function () {
-      if (!global.PlanningBoot.meetingPromise) global.PlanningBoot.meetingPromise = Promise.all([style(assets['meeting-mode.css']), global.PlanningBoot.ensureMonthlySummaries(), script(assets['meeting-view.js'])])
+      if (!global.PlanningBoot.meetingPromise) global.PlanningBoot.meetingPromise = Promise.all([style(assets['meeting-mode.css']), global.PlanningBoot.ensureMonthlySummaries(), ensureMeetingView()])
         .then(function(){return script(assets['meeting-controller.js']);})
         .catch(function(error){global.PlanningBoot.meetingPromise=null;throw error;});
       return global.PlanningBoot.meetingPromise;
@@ -97,7 +102,7 @@
       return adminPromise;
     },
     ensureOverview: function(){
-      if(!overviewPromise)overviewPromise=Promise.all([script(assets['overview-meetings.js']),script(assets['admin-plan-overview.js']),global.PlanningBoot.ensureMonthlySummaries(),style(assets['admin-plan-overview.css'])]).catch(function(error){overviewPromise=null;throw error;});
+      if(!overviewPromise)overviewPromise=Promise.all([script(assets['overview-meetings.js']),script(assets['admin-plan-overview.js']),global.PlanningBoot.ensureMonthlySummaries(),style(assets['admin-plan-overview.css']),script(assets['monthly-summary-completions.js']),ensureMeetingView()]).catch(function(error){overviewPromise=null;throw error;});
       return overviewPromise;
     },
     ensureStatistics:function(){
@@ -139,6 +144,11 @@
   global.PlanningBoot.ensureProjectArchive=function(){
     if(!archivePromise)archivePromise=Promise.all([style(assets['project-archive.css']),script(assets['project-archive.js'])]).catch(function(error){archivePromise=null;throw error;});
     return archivePromise;
+  };
+  var materialSearchPromise;
+  global.PlanningBoot.ensureProjectMaterialSearch=function(){
+    if(!materialSearchPromise)materialSearchPromise=Promise.all([style(assets['project-material-search.css']),script(assets['project-material-search.js'])]).catch(function(error){materialSearchPromise=null;throw error;});
+    return materialSearchPromise;
   };
   var collaborationPromise, collaborationEditorPromise;
   global.PlanningBoot.ensureWeeklyCollaboration=function(edit){

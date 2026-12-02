@@ -136,13 +136,13 @@ test('every authorized page and detail tab renders the same content as a complet
 });
 
 test('monthly completion summaries use month-scoped GET snapshots and a failed refresh never renders prior month content',async()=>{
-  const f=fixture();f.S.view='presCom';f.S.overviewUI.period='2026-10-26';
+  const f=fixture();f.S.view='pres';f.S.overviewUI.project='p3';f.S.overviewUI.period='2026-10-26';
   f.setHandler(operation=>operation.table==='@monthlySummaries'?{data:[{id:'summary-'+operation.query.month,project_id:'p3',month:operation.query.month,line:'机电工程',owner_id:'anonymous-owner',owner_name:'匿名提报人',items:[{source_id:'source',name:operation.query.month+'月度独立原文',progress:'已完成现场核查'}]}]}:{data:f.tables[operation.table] || []});
   assert.equal(await f.loadPageData(),true);f.renderShell();assert.match(f.root.innerHTML,/2026-10月度独立原文/);
   assert.match(f.root.innerHTML,/class="card monthly-summary-section" data-summary-month="2026-10"/);
   assert.match(f.root.innerHTML,/0 份所选周期填报/);
   const first=f.calls.filter(call=>call.table==='@monthlySummaries').length;await f.loadData(['monthlySummaries']);assert.equal(f.calls.filter(call=>call.table==='@monthlySummaries').length,first);
-  f.S.overviewUI.period='2026-11-02';assert.equal(await f.loadData(['monthlySummaries']),true);f.renderShell();assert.match(f.root.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(f.root.innerHTML,/2026-10月度独立原文/);
+  f.S.overviewUI.period='2026-11-30';assert.equal(await f.loadData(['monthlySummaries']),true);f.renderShell();assert.match(f.root.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(f.root.innerHTML,/2026-10月度独立原文/);
   f.setHandler(operation=>operation.table==='@monthlySummaries'?{error:{message:'匿名网络中断'}}:{data:f.tables[operation.table] || []});assert.equal(await f.loadData(['monthlySummaries'],true),false);f.renderShell();assert.match(f.root.innerHTML,/月度汇总读取失败/);assert.doesNotMatch(f.root.innerHTML,/2026-11月度独立原文/);
 });
 
@@ -416,7 +416,8 @@ test('late version metadata cannot open the previous report after navigation', a
   await new Promise(resolve => setImmediate(resolve));
   await f.App.view('presCom');
   release({data: []}); await history;
-  assert.equal(f.S.view, 'presCom'); assert.equal(f.dom.has('zh_modal'), false);
+  assert.equal(f.S.view, 'pres'); assert.equal(f.S.overviewUI.project, 'p3');
+  assert.equal(f.dom.has('zh_modal'), false);
 });
 
 test('source-key status reads consume every batch and cursor page without changing the review queue metadata', async () => {

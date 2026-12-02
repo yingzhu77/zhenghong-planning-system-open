@@ -207,8 +207,11 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
 .overview-context{display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap;margin:0 0 14px;color:var(--mut);font-size:13px}
 .overview-filter{display:flex;align-items:center;gap:10px;min-width:0}
 .overview-filter label{white-space:nowrap;font-weight:500}
-.overview-filter select{width:240px;max-width:100%;background:#fff}
-.overview-expand-actions{display:flex;gap:8px;flex-wrap:wrap}
+.manager-shell .tb-right:has(.overview-filter){flex-wrap:wrap;justify-content:flex-end;max-width:100%;gap:8px 12px}
+.overview-filter{flex:0 0 auto}
+.overview-filter select{width:clamp(126px,11vw,180px);max-width:100%;background:#fff}
+#overviewPeriod{width:clamp(180px,15vw,235px)}
+.overview-expand-actions{display:flex;gap:6px;flex:none;white-space:nowrap}
 .overview-project>.overview-project-head{display:flex;align-items:center;gap:16px;cursor:pointer;list-style:none;min-height:36px}
 .overview-project[open]>.overview-project-head{padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:10px}
 .overview-project-name{font-size:21px;font-weight:600;color:var(--ink);min-width:0;overflow-wrap:anywhere}
@@ -387,7 +390,7 @@ h2{font-size:20px}h3{font-size:16px}h4{font-size:14px}
   .overview-report-grid>section+section{border:0;padding:0}
   .overview-module>summary,.overview-profession>summary{padding:12px;gap:8px}
   .overview-filter{width:100%;flex-wrap:wrap;gap:6px}
-  .overview-filter select{width:100%;flex-basis:100%}
+  .overview-filter select,#overviewPeriod{width:100%;flex-basis:100%}
   .overview-expand-actions{flex:1}
   .overview-report{padding:12px}
   .overview-project>.overview-project-head{gap:8px;flex-wrap:wrap}

@@ -70,6 +70,8 @@ services:
       - ./db/055-project-archive-duplicates.sql:/docker-entrypoint-initdb.d/055-project-archive-duplicates.sql:ro
       - ./db/056-hongfang-milestone-feedback.sql:/docker-entrypoint-initdb.d/056-hongfang-milestone-feedback.sql:ro
       - ./db/057-project-baseline-availability.sql:/docker-entrypoint-initdb.d/057-project-baseline-availability.sql:ro
+      - ./db/058-project-material-search.sql:/docker-entrypoint-initdb.d/058-project-material-search.sql:ro
+      - ./db/059-monthly-summary-completions.sql:/docker-entrypoint-initdb.d/059-monthly-summary-completions.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s
@@ -104,6 +106,7 @@ services:
       SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-12}
       UPLOAD_DIR: /app/uploads
       TRUST_PROXY: ${TRUST_PROXY:-false}
+      PROJECT_MATERIAL_SEARCH_TRIAL: ${PROJECT_MATERIAL_SEARCH_TRIAL:-false}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}

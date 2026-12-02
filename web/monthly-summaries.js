@@ -135,11 +135,12 @@
       var scope=summary.report_scope_id?(summary.scope_project_ids || []).map(projectName).join('、'):projectName(summary.project_id);
       var caption=esc(scope)+' · '+esc(summary.month)+' · '+esc(summary.line)+' · '+esc(summary.owner_name || '未记录提报人');
       var items=summary.items || [],modules=items.map(function(item){return summaryText(item,'mod','');}),spans=moduleRowSpans(modules);
-      var labels=['模块','事项','完成时间','月度完成情况'];
+      var dateLabel=options.overview?'计划完成时间':'完成时间';
+      var labels=['模块','事项',dateLabel,'月度完成情况'];
       return '<div class="tablewrap meeting-table-scroll monthly-summary-group" data-monthly-summary-id="'+esc(summary.id)+'"><table class="monthly-summary-table '+(options.projection?'meeting-plan-table':'overview-plan-table')+'"><caption>'+caption+'</caption>'+contentColumns(items)+'<thead><tr>'+labels.map(function(label){return '<th scope="col">'+label+'</th>';}).join('')+'</tr></thead><tbody>'+items.map(function(item,index){
         var span=spans[index],module=span?'<td data-label="模块"'+(span>1?' rowspan="'+span+'"':'')+'>'+modules[index]+'</td>':'';
         return '<tr data-summary-source-id="'+esc(item.source_id)+'">'+module
-          +'<td data-label="事项">'+summaryText(item,'name','')+'</td><td data-label="完成时间">'+esc(item.due || '未设置')+'</td>'
+          +'<td data-label="事项">'+summaryText(item,'name','')+'</td><td data-label="'+dateLabel+'">'+esc(item.due || '未设置')+'</td>'
           +'<td data-label="月度完成情况">'+summaryText(item,'progress','未填写')+(options.projection?attentionHtml(item,options):'')+'</td></tr>';
       }).join('')+'</tbody></table></div>';
     }).join('')+'</div>';

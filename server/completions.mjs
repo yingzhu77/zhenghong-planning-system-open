@@ -46,7 +46,7 @@ async function actor(client, user, roles) {
 async function lockSource(client, key) {
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['completion:' + key]);
 }
-function snapshot(source) {
+export function completionSourceSnapshot(source) {
   const value = { ...source.source_snapshot, source_key: source.source_key, source_version: source.source_version, project_id: source.project_id,
     kind: source.kind, title: source.title, what: source.what, due: source.due || '', original_due: source.original_due || '', effective_due: source.effective_due || '', extension_id: source.extension_id || null };
   if (source.report_id != null) value.report_id = source.report_id;
@@ -157,7 +157,7 @@ export async function previewCompletion(pool, user, request) {
     await actor(client, user, ['pm']);
     const source = await resolveCompletionSource(client, user, key);
     const permission = (await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS can_review', [source.kind, source.source_key, source.project_id, source.report_id || null])).rows[0];
-    return { ...snapshot(source), review_authority: reviewAuthority(source), can_review: !!permission.can_review, legacy_completed: await legacyNode(client, source) };
+    return { ...completionSourceSnapshot(source), review_authority: reviewAuthority(source), can_review: !!permission.can_review, legacy_completed: await legacyNode(client, source) };
   });
 }
 
@@ -192,7 +192,7 @@ export async function requestCompletion(pool, user, request) {
       if (prior.revision !== request.expected_revision) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
     } else if (request.expected_revision !== undefined) fail(409, '申报记录已变更，请刷新后重试', 'revision_conflict');
     const values = [source.source_version, source.source_id || key.split(':').at(-1), source.report_id || null,
-      source.title, source.what, source.due || '', JSON.stringify(snapshot(source)), completed, note, JSON.stringify(rich)];
+      source.title, source.what, source.due || '', JSON.stringify(completionSourceSnapshot(source)), completed, note, JSON.stringify(rich)];
     let saved;
     if (type === 'completion' && prior) {
       values.push(prior.id);

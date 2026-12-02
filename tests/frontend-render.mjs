@@ -41,6 +41,9 @@ function weekRange(d) {
 }
 const SHANGHAI_TODAY = new Date(new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) + 'T12:00:00');
 const PERIOD = '第' + isoWeek(SHANGHAI_TODAY) + '周（' + weekRange(SHANGHAI_TODAY) + '）';
+const reportSunday = new Date(SHANGHAI_TODAY);
+reportSunday.setUTCDate(reportSunday.getUTCDate()+7-(reportSunday.getUTCDay() || 7));
+const OVERVIEW_MONTH = reportSunday.toISOString().slice(0,7);
 
 function makeEl(id) {
   const e = {
@@ -99,6 +102,7 @@ const DB = {
       next_items: ['完成西地块封样', '完成 1# 楼龙骨安装'],
       self_speed: '滞后', self_effect: '达标',
       biz: {
+        monthly_plan_month: OVERVIEW_MONTH,
         nodes: [
           { name: '东地块地上主体结构封顶', plan: '2026-02-17', prog: '已封顶，==屋面临近完成==', is_key: true },
           { name: '西地块地下结构封顶', plan: '2026-10-25', prog: '西区土方完成 80%', is_key: false }
@@ -287,6 +291,7 @@ function run(role, options = {}) {
   vm.runInContext(REPORTER_ARCHIVE, sandbox, { filename: 'reporter-archive.js' });
   vm.runInContext(ADMIN_ARCHIVE, sandbox, { filename: 'admin-archive.js' });
   vm.runInContext(PROJECT_ARCHIVE, sandbox, { filename: 'project-archive.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','web','project-material-search.js'),'utf8'),sandbox,{filename:'project-material-search.js'});
   vm.runInContext(PROJECT_LIBRARY, sandbox, { filename: 'project-library.js' });
   vm.runInContext(PLANNING_WINDOWS, sandbox, { filename: 'planning-windows.js' });
   vm.runInContext(BASELINE_CORE, sandbox, { filename: 'baseline-core.js' });
@@ -387,13 +392,22 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(workbench.auth.logoutCount === 2 && stopped === 1 && !nav(workbench.root.innerHTML) && has(workbench.root.innerHTML, '已退出登录'), '退出重试成功后才收起投影、清理工作台并返回登录页');
   }
 
+  for(const role of ['ops','president','pzo','pm','pm-com']){
+    const f=await run(role);
+    f.window.PlanningBoot={assets:{},projectMaterialSearchTrial:true,ensureProjectMaterialSearch:async()=>{}};
+    await f.App.section('projects');
+    ok(has(nav(f.root.innerHTML,'项目资料子菜单'),'资料搜索') && has(main(f.root.innerHTML),'id="material-search-query"'),
+      role+' 的已批准账号应可从项目资料首先打开资料搜索');
+    ok(!f.requests.some(url=>url.startsWith('/api/project-material-search?')),role+' 应在输入后才发送资料检索请求');
+  }
+
   /* ---------- 运营 / 总裁端 ---------- */
   {
     const originalReports = DB.reports, originalNotes = DB.leader_notes;
     DB.reports = [...originalReports,
       { ...originalReports.find(r => r.id === 'r3a'), id: 'r3-extra', author_id: 'u-pm-extra', author_name: '示例同专业提报人' },
       { ...originalReports.find(r => r.id === 'r3a'), id: 'r3-legacy', line: '土建工程', author_name: '示例旧土建填报人',
-        biz: {nodes: [], items: [{mod: '土建工程', name: '既有未分地块土建计划', due: '2026-10-15', prog: '保留原记录'}], handover: []} }
+        biz: {monthly_plan_month:OVERVIEW_MONTH,nodes: [], items: [{mod: '土建工程', name: '既有未分地块土建计划', due: '2026-10-15', prog: '保留原记录'}], handover: []} }
     ];
     DB.leader_notes = [
       { id: 'note-profession', project_id: 'p3', period: PERIOD, kind: 'ceo_brief', what: '【土建工程（东地块）】专业会议要求', due: '' },
@@ -405,7 +419,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     let html = root.innerHTML;
     ok(identityRole(html) === '管理员', 'ops 账号展示身份应为管理员');
     ok(navLabels(html, ['计划总览', '统计分析', '事项管理', '项目资料', '系统设置']), '运营主导航应为已确认五组入口');
-    ok(navLabels(html, ['住宅计划总览', '商业计划总览', '批量导入计划'], '子导航'), '管理员计划总览应包含住宅、商业总览和批量导入计划');
+    ok(navLabels(html, ['项目计划总览', '批量导入计划'], '子导航'), '管理员计划总览应包含统一项目总览和批量导入计划');
     ok(has(main(html), 'App.openAdminPlans(false)'), '管理员住宅总览应提供批量导入计划入口');
     noReporterPageHeading(html, '运营计划总览');
     ok(has(html, 'id="overviewFilter"') && has(html, '筛选项目') && !has(html, 'planning-project-jump'), '仅住宅计划总览应以项目筛选替换顶部详情跳转');
@@ -425,22 +439,23 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(main(html), 'App.memberSet'), '成员与权限入口未通向原成员管理');
 
     await App.view('pres'); html = root.innerHTML;
-    ok(has(main(html), '示例住宅一号') && has(main(html), '示例住宅二号') && !has(main(html), '示例商业项目'), '住宅计划总览项目范围不正确');
-    ok(has(main(html), 'overview-project-layout') && has(main(html), 'overview-project-drawing'), '住宅总览缺少横向项目分区或右侧总图');
+    ok(has(main(html), 'data-project-group="示例住宅组一"') && !has(main(html), 'data-project-group="示例住宅组二"') && !has(main(html), 'data-project-id="p3"'), '项目总览应仅显示选中的住宅展示组');
+    ok(has(main(html), 'overview-project-layout') && has(main(html), 'overview-project-media'), '住宅总览缺少项目正文或图纸附件区');
     ok(has(html, '当周住宅基准节点') && has(html, '住宅基准原说明'), '住宅总览丢失当前窗口基准节点或原说明');
     ok(has(html, '既有住宅补充记录') && has(html, '提速对策') && has(html, '效果保障'), '住宅总览丢失已有补充记录');
     ok(has(html, '<span class="mk-red">幕墙样板通过验收</span>') && has(html, '<b>进度可控</b>'), '住宅总览未保留长文本标红/加粗');
-    ok(has(main(html), "App.openProjectDetail('p1')") && has(main(html), "App.openProjectDetail('p2')"), '住宅项目缺少实际详情入口');
+    ok(has(main(html), "App.openProjectDetail('p1')") && !has(main(html), "App.openProjectDetail('p2')"), '住宅详情入口应限当前项目');
     ok(has(main(html), '领导工作安排') && has(main(html), '新增工作安排') && has(main(html), 'OverviewMeetings.add(')
       && !hasOverviewAction(html, 'ceo_brief') && !hasOverviewAction(html, 'pzo_note'), '运营总览应复用单人会议分派入口，避免重复写入领导交代');
     ok(!has(html, 'App.saveCeoReview') && !has(html, 'App.savePzoReview'), '计划总览仍暴露评价录入');
     ok(has(html, '示例住宅总图') && has(html, 'https://img.example.com/z1.png'), '住宅总览缺少已有总图');
     ok(/<details\b[^>]*class="card overview-project overview-display-group"/.test(main(html)) && has(html, '筛选专业')
       && has(main(html), 'overview-residential-report'), '住宅总览应按展示组折叠并提供专业筛选的统一计划页');
-    App.overviewFilter('示例住宅组二'); html = root.innerHTML;
+    await App.overviewFilter('p2'); html = root.innerHTML;
     ok(has(main(html), '示例住宅二号') && !has(main(html), '示例住宅一号'), '住宅项目筛选未缩小页面范围');
     ok(/<details\b[^>]*data-project-group="示例住宅组二"[^>]*\sopen(?:\s|>)/.test(main(html)), '筛选住宅展示组后应自动展开');
-    App.overviewFilter(''); html = root.innerHTML;
+    ok(has(main(html), "App.openProjectDetail('p2')"), '切换后应有当前住宅项目实际详情入口');
+    await App.overviewFilter('p1'); html = root.innerHTML;
     noCameraUi(html, '运营住宅计划总览');
 
     await App.view('presCom'); html = root.innerHTML;
@@ -490,19 +505,19 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     const meetingDraft = OverviewMeetings.add(meetingScope);
     OverviewMeetings.change(meetingDraft, 'owner_id', 'u-pm2');
     OverviewMeetings.change(meetingDraft, 'what', '筛选前未保存的实名会议要求');
-    App.overviewFilter('成本'); html = root.innerHTML;
+    await App.overviewDiscipline('成本'); html = root.innerHTML;
     ok((main(html).match(/data-module="/g) || []).length === 1 && has(main(html), 'data-module="成本"') && !has(main(html), 'data-module="土建工程（东地块）"'), '商业专业筛选应只展示选中模块');
     ok(/<details\b[^>]*data-module="成本"[^>]*\sopen(?:\s|>)/.test(main(html)), '筛选商业专业后应自动展开');
-    App.overviewFilter('土建工程（东地块）'); html = root.innerHTML;
+    await App.overviewDiscipline('土建工程（东地块）'); html = root.innerHTML;
     ok(has(main(html), '筛选前未保存的实名会议要求'), '筛选后返回原专业丢失未保存会议要求');
     App.overviewToggle(JSON.stringify(['profession', 'p3', '土建工程（东地块）']), false);
-    App.overviewFilter(''); html = root.innerHTML;
+    await App.overviewDiscipline(''); html = root.innerHTML;
     ok(!/<details\b[^>]*data-module="土建工程（东地块）"[^>]*\sopen(?:\s|>)/.test(main(html)), '重渲后应保留用户收起的专业状态');
     ok(DB.leader_notes.some(note => note.what === '【成本】其他专业要求') && DB.leader_notes.some(note => note.what === '旧版未归专业的会议要求'), '筛选及折叠不应改写其他专业或项目级原工作记录');
 
     for (const removed of ['board', 'boardCom', 'presPzo', 'dual', 'cams']) {
       await App.view(removed); html = root.innerHTML;
-      ok(navLabels(html, ['住宅计划总览', '商业计划总览', '批量导入计划'], '子导航') && has(main(html), 'data-project-type="res"'), '已撤销入口 ' + removed + ' 应回落住宅计划总览并保留管理员导入入口');
+      ok(navLabels(html, ['项目计划总览', '批量导入计划'], '子导航') && has(main(html), 'data-project-type="com"'), '旧入口 ' + removed + ' 应回到当前商业项目总览并保留管理员导入入口');
       noCameraUi(html, '运营访问已撤销入口 ' + removed);
     }
 
@@ -537,7 +552,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(main(root.innerHTML), '示例商业项目') && has(main(root.innerHTML), '示例住宅二号'), '合并项目统计的项目筛选应同时包含住宅和商业');
     for (const removed of ['nodes', 'nodesCom']) {
       await App.view(removed);
-      ok(has(main(root.innerHTML), 'data-project-type="res"') && !has(main(root.innerHTML), '商业基准节点明细') && !has(main(root.innerHTML), '住宅节点偏差'), '撤销的节点明细入口应回落计划总览');
+      ok(has(main(root.innerHTML), 'data-project-type="com"') && !has(main(root.innerHTML), '商业基准节点明细') && !has(main(root.innerHTML), '住宅节点偏差'), '撤销的节点明细入口应回落当前项目总览');
     }
     DB.reports = originalReports;
     if (originalNotes === undefined) delete DB.leader_notes; else DB.leader_notes = originalNotes;
@@ -551,7 +566,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(identityRole(html) === '总裁', 'president 展示身份应保持总裁');
     const n = nav(html);
     ok(navLabels(html, ['计划总览', '统计分析', '项目资料']), '总裁应显示已授权的阅读及统计导航子集');
-    ok(navLabels(html, ['住宅计划总览', '商业计划总览'], '子导航'), '总裁应看到住宅和商业两类计划总览');
+    ok(!nav(html,'子导航') && has(html,'id="overviewFilter"') && has(html,'value="p1"') && has(html,'value="p3"'), '总裁应在统一总览中选择住宅或商业项目');
     ok(!has(n, '批量导入计划') && !has(main(html), 'App.openAdminPlans'), '总裁只读导航和正文不能泄漏管理员代填导入入口');
     ok(!has(n, '系统设置') && !has(n, '事项管理') && !has(n, '员工完成统计'), '总裁导航混入运营维护或员工统计入口');
     ok(has(main(html), '示例住宅一号') && has(main(html), '领导工作安排') && has(main(html), '新增工作安排'), '总裁住宅总览缺少项目或本人工作安排入口');
@@ -559,7 +574,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     noReporterPageHeading(html, '总裁计划总览');
     for (const removed of ['board', 'coord', 'cams', 'nodes', 'nodesCom', 'adminPlans']) {
       await App.view(removed); html = root.innerHTML;
-      ok(navLabels(html, ['住宅计划总览', '商业计划总览'], '子导航') && has(main(html), 'data-project-type="res"'), '总裁撤销入口应回落住宅计划总览');
+      ok(!nav(html,'子导航') && has(html,'id="overviewFilter"') && has(main(html), 'data-project-type="res"'), '总裁撤销入口应回落当前项目总览');
       ok(!has(main(html), 'App.memberSet') && !has(main(html), 'ZHAdminArchive.saveFields'), '总裁撤销入口扩大管理权限');
       noCameraUi(html, '总裁访问已撤销入口');
     }

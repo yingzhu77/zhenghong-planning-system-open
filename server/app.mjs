@@ -7,12 +7,14 @@ import { executeDatabase, replaceLeaderNotes, withIdentity } from './database.mj
 import { listReporterTasks, saveReporterTask, listProjectPeople, assignLeaderRequirement } from './reporter-tasks.mjs';
 import { listProjectLibrary, setLibraryPassword, unlockProjectLibrary, uploadProjectDocument, withdrawProjectDocument, loadProjectDocument, MAX_LIBRARY_BYTES } from './project-library.mjs';
 import { listArchiveProjects, listProjectArchive, reviewProjectArchive, listArchiveGrants, saveArchiveGrant, loadProjectArchiveFile } from './project-archive.mjs';
+import { searchProjectMaterials } from './project-material-search.mjs';
 import { listCoordinationTasks } from './coordination-tasks.mjs';
 import { listMonthlyPlans, listMonthlyMeetingDrafts, confirmMonthlyPlan, withdrawMonthlyPlan } from './monthly-plans.mjs';
 import {listAdminPlanBatches,withdrawAdminPlanBatch} from './admin-plan-batches.mjs';
 import { assertAdminPlanOperator, getAdminPlanContext, previewAdminPlanRows, saveAdminMonthlyPlans } from './admin-monthly-plans.mjs';
 import { ADMIN_PLAN_IMPORT_LIMITS, parseAdminPlanImport, parseAdminPlanEvidence, parseAdminPlanWorkbookBundle } from './admin-plan-import.mjs';
 import { listMonthlyPlanSummaries } from './monthly-plan-summaries.mjs';
+import { previewMonthlySummaryCompletions, confirmMonthlySummaryCompletion } from './monthly-summary-completions.mjs';
 import { listCommercialModuleGrants, saveCommercialModuleGrant } from './commercial-module-grants.mjs';
 import { startAdminPlanAI, chatAdminPlanAI, getAdminPlanAISession, reviseAdminPlanAI, confirmAdminPlanAI, closeAdminPlanAI } from './admin-plan-ai.mjs';
 import { listCompletions, previewCompletion, requestCompletion, reviewCompletion, withdrawCompletion } from './completions.mjs';
@@ -47,6 +49,7 @@ export function environmentConfig(env = process.env) {
     publicOrigin: env.APP_ORIGIN || env.PUBLIC_ORIGIN || '',
     readOnly: env.APP_READ_ONLY === 'true',
     readOnlyTarget: env.READ_ONLY_TARGET || '',
+    projectMaterialSearchTrial: env.PROJECT_MATERIAL_SEARCH_TRIAL === 'true',
     planningAIConfigPath: env.PLANNING_DEEPSEEK_CONFIG || '',
     additionalOrigins: env.APP_ADDITIONAL_ORIGINS || '',
     cookieSecure: env.COOKIE_SECURE === 'true',
@@ -280,6 +283,15 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   app.get('/api/monthly-summaries',auth.requireUser,asyncRoute(async(req,res)=>{
     res.set('Cache-Control','no-store');res.json({data:await listMonthlyPlanSummaries(pool,req.user,req.query),error:null});
   }));
+  for (const [action, handler] of [
+    ['preview', previewMonthlySummaryCompletions],
+    ['confirm', confirmMonthlySummaryCompletion],
+  ]) {
+    app.post('/api/monthly-summary-completions/' + action, auth.requireUser, adminPlanOperator,
+      express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
+        res.json({ data: await handler(pool, req.user, req.body), error: null });
+      }));
+  }
   app.get('/api/commercial-module-grants',auth.requireUser,asyncRoute(async(req,res)=>{
     res.set('Cache-Control','no-store');res.json({data:await listCommercialModuleGrants(pool,req.user),error:null});
   }));
@@ -409,6 +421,11 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   app.get('/api/project-archive/projects', auth.requireUser, asyncRoute(async (req, res) => {
     res.json({ data: await listArchiveProjects(pool, req.user), error: null });
   }));
+  if (config.projectMaterialSearchTrial === true) {
+    app.get('/api/project-material-search', auth.requireUser, asyncRoute(async (req, res) => {
+      res.json({ data: await searchProjectMaterials(pool, req.user, req.query), error: null });
+    }));
+  }
   for (const route of ['list', 'search']) {
     app.post('/api/project-archive/' + route, auth.requireUser, express.json({ limit: '16kb' }), asyncRoute(async (req, res) => {
       res.json({ data: await listProjectArchive(pool, req.user, req.body ?? {}, { search: route === 'search' }), error: null });
@@ -449,7 +466,10 @@ export function createApp({ pool, config = {}, webRoot = path.join(root, 'web') 
   app.use('/api', (req, res) => res.status(404).json({ data: null, error: { code: 'not_found', message: '接口不存在' } }));
   const makeETag = app.get('etag fn');
   const assets = webAssets(webRoot, makeETag);
-  const indexPage = webContent(readOnlyHtml(assets.html,config), makeETag);
+  const shell = config.projectMaterialSearchTrial === true
+    ? assets.html.replace('<meta name="theme-color"', '<meta name="project-material-search-trial" content="true">\n<meta name="theme-color"')
+    : assets.html;
+  const indexPage = webContent(readOnlyHtml(shell, config), makeETag);
   app.get(['/', '/index.html'], (req, res) => {
     res.set('Cache-Control','no-cache, max-age=0, must-revalidate').type('html');
     sendWebContent(req,res,indexPage);

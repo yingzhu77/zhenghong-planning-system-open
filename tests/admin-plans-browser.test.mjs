@@ -14,10 +14,10 @@ import { makeAdminPlanWorkbook, adminPlanSheet, adminPlanTitle, adminPlanHeaders
 
 // Actual browser + HTTP acceptance uses only a fresh anonymous in-memory
 // database. It never loads .env, visits an existing service, or invokes AI.
-async function runtime(t, provider = {}) {
+async function runtime(t, provider = {}, now) {
   const db = await initializedDatabase(), admin = testPool(db, null), pool = testPool(db);
   const accounts = await seedDemo(admin), project = 'admin-browser-residential';
-  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10), week = reportWeekStart(today), month = week.slice(0, 7);
+  const today = new Date((now?.getTime() ?? Date.now()) + 8 * 3600000).toISOString().slice(0, 10), week = reportWeekStart(today), month = week.slice(0, 7);
   await admin.query("INSERT INTO public.projects(id,name,project_type,sort_order) VALUES($1,'匿名管理员代填验收住宅','res',1)", [project]);
   await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES('demo-pm-res',$1,'pm')", [project]);
   const app = createApp({ pool, config: { authCodeSecret: randomBytes(32).toString('hex'), readOnly: false,
@@ -31,10 +31,11 @@ async function runtime(t, provider = {}) {
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
     await pool.end(); await admin.end(); await db.close();
   });
-  return { admin, pool, url, project, week, month, accounts };
+  return { admin, pool, url, project, week, month, now, overviewMonth: new Date(Date.parse(week+'T00:00:00Z')+6*86400000).toISOString().slice(0,7), accounts };
 }
 async function login(browser, f, id, errors) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }), page = await context.newPage();
+  if(f.now)await page.clock.setFixedTime(f.now);
   page.on('pageerror', error => errors.push(error.message));
   const account = f.accounts.find(row => row.id === id);
   await page.goto(f.url); await page.locator('#email').fill(account.email); await page.locator('#password').fill(account.password);
@@ -283,11 +284,15 @@ test('管理员新增项目专业并分配后，住宅提报人可切换专业�
   assert.equal(saved.line,line);assert.equal(saved.author_id,'demo-pm-res');assert.equal(saved.biz.items[0].name,plan.items[0].name);
   const other=await admin.request.post(f.url+'/api/project-reporting-professions',{headers,data:{project_id:'demo-res',line}});
   assert.equal(other.status(),200);
+  if(f.overviewMonth!==f.month){
+    const next=await reporter.request.post(f.url+'/api/monthly-plans/confirm',{headers,data:{...plan,month:f.overviewMonth}});
+    assert.equal(next.status(),200);
+  }
   assert.equal((await reporter.request.post(f.url+'/api/monthly-plans/confirm',{headers,data:{...plan,project_id:'demo-res'}})).status(),403,'same name in another project requires a distinct grant');
   await admin.getByRole('button',{name:'计划总览',exact:true}).click();
-  await admin.getByRole('button',{name:'住宅计划总览',exact:true}).click();
+  await admin.getByRole('button',{name:'项目计划总览',exact:true}).click();
   await admin.getByRole('button',{name:'刷新数据',exact:true}).click();
-  await admin.locator('#overviewFilter').selectOption('匿名管理员代填验收住宅');
+  await admin.locator('#overviewFilter').selectOption(f.project);
   await admin.locator('#overviewDiscipline').selectOption(line);
   await expect(admin.locator('main')).toContainText(plan.items[0].name);
   const popup=admin.waitForEvent('popup');await admin.getByRole('button',{name:'开启会议投影',exact:true}).click();
@@ -300,27 +305,27 @@ test('管理员新增项目专业并分配后，住宅提报人可切换专业�
 test('实际HTTP与Edge：商业总览在零周报时显示本月已确认计划，按专业隔离且不放入历史周期', {timeout:120000},async t=>{
  const f=await runtime(t),browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];t.after(()=>browser.close());const page=await login(browser,f,'demo-ops',errors),project='browser-commercial-plan',line='土建工程（东地块）',name='已确认但尚未提交周报的商业工作计划';
  await f.admin.query("INSERT INTO public.projects(id,name,project_type,sort_order) VALUES($1,'匿名商业确认计划验收','com',1)",[project]);await f.admin.query("INSERT INTO public.project_members(user_id,project_id) VALUES('demo-pm-com',$1)",[project]);
- const response=await page.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),plans:[{project_id:project,line,owner_id:'demo-pm-com',month:f.month,expected_plan_id:null,items:[{source_id:'preview-source',mod:'主体施工',name,due:f.month+'-28'}],rich_text:{v:1,fields:{'items.0.name':{ops:[{insert:name,attributes:{bold:true}}]}}}}]}});assert.equal(response.status(),200);
- await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'商业计划总览',exact:true}).click();await page.locator('#overviewFilter').selectOption(line);
+ const response=await page.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),plans:[{project_id:project,line,owner_id:'demo-pm-com',month:f.overviewMonth,expected_plan_id:null,items:[{source_id:'preview-source',mod:'主体施工',name,due:f.overviewMonth+'-28'}],rich_text:{v:1,fields:{'items.0.name':{ops:[{insert:name,attributes:{bold:true}}]}}}}]}});assert.equal(response.status(),200);
+ await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'项目计划总览',exact:true}).click();await page.locator('#overviewFilter').selectOption(project);await page.locator('#overviewDiscipline').selectOption(line);
  const group=page.locator('.overview-project[data-project-id="'+project+'"]');await expect(group).toContainText('本期 0 份填报');const table=group.locator('.overview-data-table[data-section="plans"]');await expect(table).toContainText(name);await expect(table.locator('strong')).toContainText(name);await expect(table).toContainText('本周未提交');await expect(table.locator('.overview-empty[title]')).toHaveAttribute('title','月计划已确认，本周尚未提交');
  const evidence=path.resolve('.local/admin-ui-20261105/overview');await mkdir(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,'commercial-confirmed-plan.png'),fullPage:true});
- const periods=await page.locator('#overviewPeriod option').evaluateAll(nodes=>nodes.map(node=>node.value));const historical=periods.find(value=>value.slice(0,7)!==f.month);assert.ok(historical);await page.locator('#overviewPeriod').selectOption(historical);await expect(group).not.toContainText(name);await page.locator('#overviewPeriod').selectOption(f.week);await expect(group).toContainText(name);
- await page.locator('#overviewFilter').selectOption('机电工程');await expect(group).not.toContainText(name);assert.equal((await f.admin.query('SELECT count(*)::int n FROM public.reports WHERE project_id=$1',[project])).rows[0].n,0);assert.deepEqual(errors,[]);
+ const periods=await page.locator('#overviewPeriod option').evaluateAll(nodes=>nodes.map(node=>node.value));const historical=periods.find(value=>value<f.week && value.slice(0,7)!==f.overviewMonth);assert.ok(historical);await page.locator('#overviewPeriod').selectOption(historical);await expect(group).not.toContainText(name);await page.locator('#overviewPeriod').selectOption(f.week);await expect(group).toContainText(name);
+ await page.locator('#overviewDiscipline').selectOption('机电工程');await expect(group).not.toContainText(name);assert.equal((await f.admin.query('SELECT count(*)::int n FROM public.reports WHERE project_id=$1',[project])).rows[0].n,0);assert.deepEqual(errors,[]);
 });
 
 test('实际HTTP与Edge：商业当月计划按长模块和进展内容分配空间，窄屏完整显示', {timeout:120000}, async t=>{
- const f=await runtime(t),browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];t.after(()=>browser.close());
+ const f=await runtime(t,{},new Date('2026-11-18T04:00:00Z')),browser=await chromium.launch({channel:'msedge',headless:true}),errors=[];t.after(()=>browser.close());
  const admin=await login(browser,f,'demo-ops',errors),employee=await login(browser,f,'demo-pm-com',errors),line='土建工程（东地块）';
  const emptyProject='browser-commercial-layout-empty',progressProject='browser-commercial-layout-progress';
  const longModule='山丘-草帽钢结构、贝壳采光顶立面钢结构、玻璃盒子钢结构（2个）（施工单位甲）';
  const emptyItems=[
-  {source_id:'layout-long-module',mod:longModule,name:'施工',due:f.month+'-28'},
-  {source_id:'layout-material',mod:'材料封样（东地块-施工单位乙）',name:'材料封样',due:f.month+'-20'},
-  {source_id:'layout-short',mod:'楼栋幕墙',name:'施工',due:f.month+'-25'}
+  {source_id:'layout-long-module',mod:longModule,name:'施工',due:f.overviewMonth+'-28'},
+  {source_id:'layout-material',mod:'材料封样（东地块-施工单位乙）',name:'材料封样',due:f.overviewMonth+'-20'},
+  {source_id:'layout-short',mod:'楼栋幕墙',name:'施工',due:f.overviewMonth+'-25'}
  ];
  const progressItems=[
-  {source_id:'layout-progress-main',mod:'主体结构',name:'施工',due:f.month+'-28'},
-  {source_id:'layout-progress-check',mod:'现场',name:'验收',due:f.month+'-20'}
+  {source_id:'layout-progress-main',mod:'主体结构',name:'施工',due:f.overviewMonth+'-28'},
+  {source_id:'layout-progress-check',mod:'现场',name:'验收',due:f.overviewMonth+'-20'}
  ];
  for(const [project,name] of [[emptyProject,'匿名长模块与空进展'],[progressProject,'匿名短事项与长进展']]){
   await f.admin.query('INSERT INTO public.projects(id,name,project_type,sort_order) VALUES($1,$2,\'com\',1)',[project,name]);
@@ -328,19 +333,22 @@ test('实际HTTP与Edge：商业当月计划按长模块和进展内容分配空
  }
  async function savePlan(project,items){
   const rich={v:1,fields:{'items.0.mod':{ops:[{insert:items[0].mod,attributes:{bold:true}}]},'items.0.name':{ops:[{insert:items[0].name,attributes:{bold:true}}]}}};
-  const response=await admin.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),plans:[{project_id:project,line,owner_id:'demo-pm-com',month:f.month,expected_plan_id:null,items,rich_text:rich}]}});
+  const response=await admin.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),plans:[{project_id:project,line,owner_id:'demo-pm-com',month:f.overviewMonth,expected_plan_id:null,items,rich_text:rich}]}});
   assert.equal(response.status(),200);const plan=(await response.json()).data.plans[0];assert.equal(plan.owner_id,'demo-pm-com');assert.deepEqual(plan.items,items);assert.deepEqual(plan.rich_text,rich);return plan;
  }
  const emptyPlan=await savePlan(emptyProject,emptyItems),progressPlan=await savePlan(progressProject,progressItems);
  const progress='钢结构已完成加工并进场，现场正在按已确认的施工方案安装支撑构件。屋面防水基层完成后安排后续吊装；各区域分别核对加工、运输、进场和安装条件，保留当前完成情况及下周计划。';
  const reportItems=progressItems.map((item,index)=>({...item,prog:index===0?progress:'已完成现场核对，后续按验收计划推进。',blocker:''}));
- const submitted=await employee.request.post(f.url+'/api/db',{headers:{Origin:f.url},data:{table:'reports',operation:'upsert',onConflict:'project_id,period,line',values:{project_id:progressProject,line,period:f.week,biz:{form_version:2,monthly_plan_id:progressPlan.id,monthly_plan_month:f.month,nodes:[],handover:[],items:reportItems},rich_text:{v:1,fields:{'biz.items.0.mod':progressPlan.rich_text.fields['items.0.mod'],'biz.items.0.name':progressPlan.rich_text.fields['items.0.name']}}}}});
+ const submitted=await employee.request.post(f.url+'/api/db',{headers:{Origin:f.url},data:{table:'reports',operation:'upsert',onConflict:'project_id,period,line',values:{project_id:progressProject,line,period:f.week,biz:{form_version:2,monthly_plan_id:progressPlan.id,monthly_plan_month:f.overviewMonth,nodes:[],handover:[],items:reportItems},rich_text:{v:1,fields:{'biz.items.0.mod':progressPlan.rich_text.fields['items.0.mod'],'biz.items.0.name':progressPlan.rich_text.fields['items.0.name']}}}}});
  assert.equal(submitted.status(),200);const report=(await submitted.json()).data[0];assert.equal(report.author_id,'demo-pm-com');assert.equal(report.biz.monthly_plan_id,progressPlan.id);assert.deepEqual(report.biz.items.map(item=>item.source_id),progressItems.map(item=>item.source_id));
- await admin.reload();await expect(admin.locator('.planning-mainnav')).toBeVisible();await admin.getByRole('button',{name:'计划总览',exact:true}).click();await admin.getByRole('button',{name:'商业计划总览',exact:true}).click();await admin.locator('#overviewFilter').selectOption(line);
+ await admin.reload();await expect(admin.locator('.planning-mainnav')).toBeVisible();await admin.getByRole('button',{name:'计划总览',exact:true}).click();await admin.getByRole('button',{name:'项目计划总览',exact:true}).click();
+ const selectProject=async id=>{await admin.locator('#overviewFilter').selectOption(id);await admin.locator('#overviewDiscipline').selectOption(line);};
  const emptyGroup=admin.locator('.overview-project[data-project-id="'+emptyProject+'"]'),progressGroup=admin.locator('.overview-project[data-project-id="'+progressProject+'"]');
  const emptyTable=emptyGroup.locator('.overview-data-table[data-section="plans"]'),progressTable=progressGroup.locator('.overview-data-table[data-section="plans"]');
- await expect(emptyGroup).toContainText('本期 0 份填报');await expect(progressGroup).toContainText('本期 1 份填报');
- await expect(emptyTable).toContainText(longModule);await expect(emptyTable.locator('strong')).toContainText([longModule,'施工']);await expect(progressTable).toContainText(progress);
+ await selectProject(emptyProject);await expect(emptyGroup).toContainText('本期 0 份填报');
+ await expect(emptyTable).toContainText(longModule);await expect(emptyTable.locator('strong')).toContainText([longModule,'施工']);
+ await selectProject(progressProject);await expect(progressGroup).toContainText('本期 1 份填报');
+ await expect(progressTable).toContainText(progress);
  const evidence=path.resolve('.local/admin-ui-20261105/overview'),measurements=[],layoutProblems=[];await mkdir(evidence,{recursive:true});
  async function measure(table){return table.evaluate(element=>{
   const rows=[...element.querySelectorAll('tbody tr')];const first=rows[0],cells=[...first.querySelectorAll('td')];
@@ -348,19 +356,22 @@ test('实际HTTP与Edge：商业当月计划按长模块和进展内容分配空
   return {width:element.getBoundingClientRect().width,cells:cells.map(bounds),headers:[...element.querySelectorAll('thead th')].map(bounds),overflow:rows.flatMap(row=>[...row.querySelectorAll('td')]).concat([...element.querySelectorAll('thead th')]).map(bounds).filter(cell=>cell.scrollWidth>cell.clientWidth+1 || cell.scrollHeight>cell.clientHeight+1)};
  });}
  for(const width of [1920,1440,390]){
-  await admin.setViewportSize({width,height:1000});await expect(emptyTable).toContainText(longModule);await expect(progressTable).toContainText(progress);
-  const empty=await measure(emptyTable),filled=await measure(progressTable),pageWidth=await admin.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth}));
+  await admin.setViewportSize({width,height:1000});await selectProject(emptyProject);await expect(emptyTable).toContainText(longModule);
+  const empty=await measure(emptyTable);await emptyGroup.screenshot({path:path.join(evidence,'empty-progress-'+width+'.png'),style:'.planning-header{visibility:hidden!important}'});
+  await selectProject(progressProject);await expect(progressTable).toContainText(progress);
+
+  const filled=await measure(progressTable),pageWidth=await admin.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth}));
   if(pageWidth.document!==pageWidth.viewport)layoutProblems.push({width,problem:'全页水平溢出',...pageWidth});if(empty.overflow.length)layoutProblems.push({width,problem:'长模块或短事项被裁切',cells:empty.overflow});if(filled.overflow.length)layoutProblems.push({width,problem:'长进展被裁切',cells:filled.overflow});
   if(width>700){
    const module=empty.cells.find(cell=>cell.label==='模块或类别'),name=empty.cells.find(cell=>cell.label==='事项内容'),date=empty.cells.find(cell=>cell.label==='计划完成时间'),emptyProgress=empty.cells.find(cell=>cell.label==='完成情况及本周计划'),longProgress=filled.cells.find(cell=>cell.label==='完成情况及本周计划');
    if(module.width<=name.width)layoutProblems.push({width,problem:'长模块应比短事项获得更多空间',module:module.width,name:name.width});if(module.textLines>(width===1920?2:3))layoutProblems.push({width,problem:'长模块不应逐字挤窄',textLines:module.textLines,module:module.width});if(module.width<=date.width)layoutProblems.push({width,problem:'日期不应挤占长模块空间',module:module.width,date:date.width});if(longProgress.width<=emptyProgress.width)layoutProblems.push({width,problem:'有长正文的进展列应比空进展列分配更多空间',longProgress:longProgress.width,emptyProgress:emptyProgress.width});
   }
-  measurements.push({width,pageWidth,empty,filled});await emptyGroup.screenshot({path:path.join(evidence,'empty-progress-'+width+'.png'),style:'.planning-header{visibility:hidden!important}'});await progressGroup.screenshot({path:path.join(evidence,'long-progress-'+width+'.png'),style:'.planning-header{visibility:hidden!important}'});
+  measurements.push({width,pageWidth,empty,filled});await progressGroup.screenshot({path:path.join(evidence,'long-progress-'+width+'.png'),style:'.planning-header{visibility:hidden!important}'});
  }
  await writeFile(path.join(evidence,'overview-content-measurements.json'),JSON.stringify({measurements,layoutProblems},null,2));assert.deepEqual(layoutProblems,[],'正文列分配及裁切检查');
  const savedEmpty=(await f.admin.query('SELECT items,rich_text,confirmed_by FROM public.monthly_plans WHERE id=$1',[emptyPlan.id])).rows[0];assert.deepEqual(savedEmpty.items,emptyItems);assert.equal(savedEmpty.confirmed_by,'demo-pm-com');assert.deepEqual(savedEmpty.rich_text,emptyPlan.rich_text);
  assert.equal((await f.admin.query('SELECT count(*)::int n FROM public.reports WHERE project_id=$1',[emptyProject])).rows[0].n,0);
- await admin.setViewportSize({width:1440,height:1000});const periods=await admin.locator('#overviewPeriod option').evaluateAll(nodes=>nodes.map(node=>node.value)),historical=periods.find(value=>value.slice(0,7)!==f.month);assert.ok(historical);await admin.locator('#overviewPeriod').selectOption(historical);await expect(emptyGroup).not.toContainText(longModule);await admin.locator('#overviewPeriod').selectOption(f.week);await expect(emptyGroup).toContainText(longModule);await admin.locator('#overviewFilter').selectOption('机电工程');await expect(emptyGroup).not.toContainText(longModule);assert.deepEqual(errors,[]);
+ await selectProject(emptyProject);await admin.setViewportSize({width:1440,height:1000});const periods=await admin.locator('#overviewPeriod option').evaluateAll(nodes=>nodes.map(node=>node.value)),historical=periods.find(value=>value<f.week && value.slice(0,7)!==f.overviewMonth);assert.ok(historical);await admin.locator('#overviewPeriod').selectOption(historical);await expect(emptyGroup).not.toContainText(longModule);await admin.locator('#overviewPeriod').selectOption(f.week);await expect(emptyGroup).toContainText(longModule);await admin.locator('#overviewDiscipline').selectOption('机电工程');await expect(emptyGroup).not.toContainText(longModule);assert.deepEqual(errors,[]);
 });
 
 test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会通栏展示总结及下一月完整计划', {timeout:120000},async t=>{
@@ -377,8 +388,9 @@ test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会
   plans:[{...scope,month:f.month,expected_plan_id:null,items,rich_text:rich},{...scope,month:next,expected_plan_id:null,items:[{source_id:'future-plan-source',mod:'现场',name:futureName,due:next+'-20'}]}],
   summaries:[{...scope,month:previous,expected_summary_id:null,items:[{source_id:'previous-summary-source',mod:'现场',name:summaryName,due:previous+'-20',progress:'1、施工完成；2、现场复核完成。'}]},
    {...scope,month:f.month,expected_summary_id:null,items:[{source_id:'current-summary-source',mod:'现场',name:currentSummaryName,due:f.month+'-20',progress:'当月检查完成。'}]}]}});assert.equal(saved.status(),200);const plan=(await saved.json()).data.plans.find(row=>row.plan_month===f.month+'-01');
- await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'商业计划总览',exact:true}).click();await page.locator('#overviewFilter').selectOption(line);await page.setViewportSize({width:1920,height:1080});
- const originalTable=page.locator('.overview-project[data-project-id="'+project+'"] .overview-data-table[data-section="plans"]');await expect(originalTable.locator('tbody tr')).toHaveCount(items.length);
+ await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'项目计划总览',exact:true}).click();await page.locator('#overviewFilter').selectOption(project);await page.locator('#overviewDiscipline').selectOption(line);await page.setViewportSize({width:1920,height:1080});
+ const originalTable=page.locator('.overview-project[data-project-id="'+project+'"] .overview-data-table[data-section="plans"]');const mainItems=f.overviewMonth===f.month?items.map(item=>item.name):[futureName];
+ await expect(originalTable.locator('tbody tr')).toHaveCount(mainItems.length);for(const name of mainItems)await expect(originalTable).toContainText(name);
  page.context().on('page',child=>child.on('pageerror',error=>errors.push(error.message)));const popupPromise=page.waitForEvent('popup');await page.getByRole('button',{name:'开启会议投影',exact:true}).click();const popup=await popupPromise;await popup.setViewportSize({width:1920,height:1080});
  const controller=page.locator('.meeting-control'),mode=controller.getByLabel('会议模式'),screen=popup.locator('#meeting-screen'),evidence=path.resolve('.local/admin-ui-20261106/overview');await mkdir(evidence,{recursive:true});
  await expect(controller).toBeVisible();await expect(mode).toHaveValue('weekly');await expect(controller.getByLabel('总结月份')).toHaveCount(0);
@@ -398,7 +410,7 @@ test('实际HTTP与Edge：商业周例会只展示所选周所在月，月度会
  await popup.screenshot({path:path.join(evidence,'monthly-meeting-real-http.png'),fullPage:true});await writeFile(path.join(evidence,'monthly-meeting-visible.json'),JSON.stringify({previous,current:f.month,visible},null,2));
  await controller.getByLabel('总结月份').fill(f.month);await expect(monthlyPlans).toContainText(futureName);await expect(summary).toContainText(currentSummaryName);
  await mode.selectOption('weekly');await expect(screen).toContainText(items[2].name);await expect(screen).not.toContainText(futureName);
- await popup.close();await expect(controller).toHaveCount(0);await expect(originalTable.locator('tbody tr')).toHaveCount(items.length);await expect(originalTable).toContainText(items[2].name);
+ await popup.close();await expect(controller).toHaveCount(0);await expect(originalTable.locator('tbody tr')).toHaveCount(mainItems.length);await expect(originalTable).toContainText(mainItems.at(-1));
  const persisted=(await f.admin.query('SELECT items,rich_text,confirmed_by FROM public.monthly_plans WHERE id=$1',[plan.id])).rows[0];assert.deepEqual(persisted.items,items);assert.deepEqual(persisted.rich_text,rich);assert.equal(persisted.confirmed_by,'demo-pm-com');assert.equal((await f.admin.query('SELECT count(*)::int n FROM public.reports WHERE project_id=$1',[project])).rows[0].n,0);assert.deepEqual(errors,[]);
 });
 
@@ -408,7 +420,7 @@ test('实际HTTP与Edge：刷新后可查保存批次，确认完整跨月范围
  const plan={project_id:f.project,line:'工程',owner_id:'demo-pm-res',month:f.month,items:[fixed],expected_plan_id:null},summary={...plan,items:[{...fixed,progress:'导入前的月度记录'}],expected_summary_id:null};delete summary.expected_plan_id;
  async function save(data){const result=await page.request.post(f.url+'/api/admin-plans/save',{headers:{Origin:f.url},data:{operation_id:randomUUID(),...data}});assert.equal(result.status(),200);return (await result.json()).data;}
  const before=await save({plans:[plan],summaries:[summary]}),imported=await save({plans:[{...plan,expected_plan_id:before.plans[0].id,items:[fixed,{...fixed,source_id:'added-source',name:'这次误导入的事项'}]},{...plan,month:next,items:[{...fixed,source_id:'next-source',name:'这次导入的下月事项'}]}],summaries:[{...summary,expected_summary_id:before.summaries[0].id,items:[{...fixed,progress:'本次导入的月度记录'}]}]});
- await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'住宅计划总览',exact:true}).click();await page.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();await page.locator('#admin-plan-month').fill(f.month);await page.locator('#admin-plan-project').selectOption(JSON.stringify([f.project,'']));
+ await page.reload();await expect(page.locator('.planning-mainnav')).toBeVisible();await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'项目计划总览',exact:true}).click();await page.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();await page.locator('#admin-plan-month').fill(f.month);await page.locator('#admin-plan-project').selectOption(JSON.stringify([f.project,'']));
  await page.getByRole('button',{name:'导入记录 / 撤回',exact:true}).click();const batch=page.locator('.admin-plan-batch[data-operation-id="'+imported.operation_id+'"]');await expect(batch).toContainText(f.month);await expect(batch).toContainText(next);await expect(batch.getByRole('button',{name:'撤回整批',exact:true})).toBeEnabled();
  const evidence=path.resolve('.local/admin-batch-withdrawal-20261102');await mkdir(evidence,{recursive:true});await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:path.join(evidence,'batch-withdraw-before.png'),fullPage:true});
  let confirmation='';page.once('dialog',dialog=>{confirmation=dialog.message();return dialog.accept();});const response=page.waitForResponse(response=>response.url().endsWith('/api/admin-plans/withdraw-batch'));await batch.getByRole('button',{name:'撤回整批',exact:true}).click();const result=await response;assert.equal(result.status(),200);const receipt=(await result.json()).data;
@@ -422,7 +434,7 @@ test('实际HTTP与Edge：未选项目可打开文件选择器，导入后直接
   const f=await runtime(t),browser=await chromium.launch({channel:'msedge',headless:true}),errors=[],imports=[],saves=[];t.after(()=>browser.close());
   const page=await login(browser,f,'demo-ops',errors),evidence=path.resolve('.local/admin-import-fix-20261102');await mkdir(evidence,{recursive:true});
   page.on('request',request=>{if(request.url().includes('/api/admin-plans/import?'))imports.push(request.url());if(request.url().endsWith('/api/admin-plans/save'))saves.push(request.postDataJSON());});
-  await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'住宅计划总览',exact:true}).click();await page.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();
+  await page.getByRole('button',{name:'计划总览',exact:true}).click();await page.getByRole('button',{name:'项目计划总览',exact:true}).click();await page.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();
   await page.locator('#admin-plan-month').fill(f.month);await page.locator('#admin-plan-project').selectOption('');await page.getByRole('radio',{name:'仅所选单月计划',exact:true}).check();
   await expect(page.locator('#admin-plan-file')).toBeEnabled();await expect(page.locator('#admin-plan-file-help')).toContainText('请先在上方选择项目');
   const monthTitle = adminPlanRow(1, [adminPlanInline('A1', Number(f.month.slice(5))+'月')]);
@@ -480,7 +492,7 @@ test('实际HTTP与Edge：双月Excel一次保存本月独立完成汇总和下�
   await employee.getByRole('button',{name:'保存本机草稿',exact:true}).click();
   const originalDraft=await employee.evaluate(project=>{const candidates=Object.keys(localStorage).filter(value=>value.startsWith('zh_draft_demo-pm-res_'+project+'_')).map(key=>({key,raw:localStorage.getItem(key)})).sort((a,b)=>JSON.parse(b.raw).ts-JSON.parse(a.raw).ts);if(!candidates.length)throw new Error('missing-anonymous-employee-draft');return candidates[0];},f.project);assert.equal(JSON.parse(originalDraft.raw).coordRows[0].what,'管理员导入不能覆盖的本人原协调草稿');
   const admin=await login(browser,f,'demo-ops',errors);admin.on('request',request=>{if(request.url().endsWith('/api/admin-plans/save'))saves.push(request.postDataJSON());if(request.url().includes('/api/admin-plans/ai/') || request.url().includes('/api/planning-ai/'))aiRequests.push(request.url());});
-  await admin.getByRole('button',{name:'计划总览',exact:true}).click();await admin.getByRole('button',{name:'住宅计划总览',exact:true}).click();await admin.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();
+  await admin.getByRole('button',{name:'计划总览',exact:true}).click();await admin.getByRole('button',{name:'项目计划总览',exact:true}).click();await admin.locator('.work').getByRole('button',{name:'批量导入计划',exact:true}).click();
   await expect(admin.getByRole('button',{name:'Excel 直接导入',exact:true})).toHaveAttribute('aria-pressed','true');await expect(admin.getByRole('radio',{name:'本月计划及完成情况 ＋ 下月工作计划',exact:true})).toBeChecked();
   await admin.locator('#admin-plan-month').fill(f.month);await admin.locator('#admin-plan-project').selectOption(JSON.stringify([f.project,'']));
   const title=month=>month.slice(0,4)+'年'+Number(month.slice(5))+'月份',head=row=>adminPlanRow(row,[['A','模块'],['B','序号'],['C','事项'],['D','完成标准'],['E','计划完成时间'],['F','当前工作进展与下步工作计划'],['H','主责人']].map(([column,label])=>adminPlanInline(column+row,label)));
@@ -510,7 +522,7 @@ test('实际HTTP与Edge：管理员富文本代填贯通本人周报、引用锁
   const admin = await login(browser, f, 'demo-ops', errors), saves = [];
   admin.on('request', request => { if (request.url().endsWith('/api/admin-plans/save')) saves.push(request.postDataJSON()); });
   await admin.getByRole('button', { name: '计划总览', exact: true }).click();
-  await admin.getByRole('button', { name: '住宅计划总览', exact: true }).click();
+  await admin.getByRole('button', { name: '项目计划总览', exact: true }).click();
   await admin.locator('.work').getByRole('button', { name: '批量导入计划', exact: true }).click();
   await expect(admin.getByRole('heading', { name: '代填与批量导入计划' })).toBeVisible();
   await admin.getByRole('button', { name: '手工代填', exact: true }).click();
@@ -594,7 +606,7 @@ test('实际HTTP与Edge：匿名AI整项目识别、对话澄清、带标准与�
   const page = await login(browser, f, 'demo-ops', errors), modelWrites = [];
   page.on('request', request => { if (request.url().includes('/api/admin-plans/ai/confirm')) modelWrites.push(request.postDataJSON()); });
   await page.getByRole('button', { name: '计划总览', exact: true }).click();
-  await page.getByRole('button', { name: '住宅计划总览', exact: true }).click();
+  await page.getByRole('button', { name: '项目计划总览', exact: true }).click();
   await page.locator('.work').getByRole('button', { name: '批量导入计划', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Excel 直接导入', exact: true })).toHaveAttribute('aria-pressed', 'true');await page.getByRole('button', { name: 'AI 整项目批量导入', exact: true }).click();
   await page.locator('#admin-plan-month').fill(f.month);

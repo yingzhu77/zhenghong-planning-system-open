@@ -320,10 +320,13 @@
   function dateChanged() { var m = modal; if (!m || m.busy || m.loading) return; capture(m); cfg.render(); }
   function detail(m) {
     var row = m.row, source = m.preview || row && snapshot(row) || {};
+    var recordSource=row && snapshot(row), monthlyReview=recordSource?.monthly_summary_review;
     return '<div class="completion-detail"><h4>' + esc(source.title || row && row.title || '事项资料') + '</h4><div class="completion-source-content">' + sourceWhat(source, row) + '</div>'
       + '<p class="muted">' + esc(KIND[source.kind || row && row.kind] || '工作事项') + ' · 原计划日期：' + esc(source.original_due || source.due || row && row.due || '未设置')
       + ' · 执行截止：' + esc(source.effective_due || row && row.effective_due || source.due || row && row.due || '未设置') + '</p>'
       + (row ? '<p>承办人：' + esc(row.owner_name || row.owner_id) + '　' + badgeRow(row) + '</p>'
+        + (monthlyReview ? '<p class="muted">销项依据：'+esc(String(recordSource.plan_month || '').slice(0,7))+' 月度完成汇总 · '+esc(recordSource.line)+
+          ' · 第'+esc(monthlyReview.item_number)+'项 · 原表版本 '+esc(monthlyReview.summary_version)+'</p>' : '')
         + (isExtension(row) ? '<p>申请延期至：' + esc(row.requested_due || '未填写') + '</p><p class="completion-source-content">延期原因：' : '<p>实际完成日期：' + esc(row.completion_date || '未填写')
           + (row.completion_category ? ' · ' + categoryLabel(row) : '') + '</p><p class="completion-source-content">完成说明：') + richField(row, 'completion_note', '未填写') + '</p>'
         + (row.review_note ? '<p class="completion-source-content">审核说明：' + richField(row, 'review_note') + '</p>' : '')

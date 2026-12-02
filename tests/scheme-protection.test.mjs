@@ -216,7 +216,9 @@ test('Edge overview opens the authorized crop full screen and returns focus with
   await page.goto(f.base); await page.locator('#email').fill(account.email); await page.locator('#password').fill(account.password);
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await page.getByRole('button', { name: '计划总览', exact: true }).click();
-  await page.getByRole('button', { name: '住宅计划总览', exact: true }).click();
+  await page.getByRole('button', { name: '项目计划总览', exact: true }).click();
+  await page.locator('#overviewFilter').selectOption(pid);
+  await page.locator('.overview-project-media > summary').click();
   const trigger = page.getByRole('button', { name: /全屏查看.*方案总图关键区域/ });
   await expect(trigger.locator('img')).toHaveAttribute('src', cropUrl);
   await trigger.click();
