@@ -1138,3 +1138,42 @@ test('同一账号两个标签页保持不同焦点时，空闲长轮询不会�
     assert.ok(performance.now()-elapsed>=140,'空闲轮询应保持等待，直到外部取消');
   } finally { clearTimeout(timer); }
 });
+
+test('空闲轮询只读一次状态，下一轮读到其他实例的编辑并重新验证权限',async t=>{
+  const f=await fixture(t);
+  const scope=inWeek(custom);
+  await confirm(f,retailLead,custom,item('匿名轮询校验'));
+  await f.service.settings(operator,{...scope,submitter_id:retailLead.id,member_ids:[retailPeer.id]});
+  let reads=0;
+  let startRead=()=>{};
+  const monitored=createWeeklyCollaboration({
+    async connect() {
+      const client=await f.pool.connect();
+      return {...client,query(sql,values) {
+        if (typeof sql==='string' && sql.includes('SELECT actor_name,recorded_at AS at,cell')) {
+          reads++;
+          startRead();
+        }
+        return client.query(sql,values);
+      }};
+    }
+  });
+  const stable=await monitored.open(retailLead,scope);
+  const body={...scope,since_revision:stable.revision,since_cursor:stable.cursor};
+  // Use the real long-poll timeout. An edit from another service instance
+  // deliberately has no in-process wake-up signal for this one.
+  reads=0;
+  const reading=new Promise(resolve=>{startRead=resolve;});
+  const request=monitored.poll(retailLead,body);
+  await reading;
+  const edited=await f.service.change(retailPeer,{...scope,plan_id:stable.plan.id,
+    cell:progressCell,update:edit('其他实例写入'),operation_id:randomUUID()});
+  assert.equal(await request,null);
+  assert.equal(reads,1);
+  const refreshed=await monitored.poll(retailLead,body);
+  assert.equal(refreshed.revision,edited.revision);
+  assert.equal(contents(refreshed.cells[progressCell]),'其他实例写入');
+  await f.admin.query('DELETE FROM public.project_reporting_grants WHERE project_id=$1 AND user_id=$2 AND line=$3',
+    [custom.project_id,retailPeer.id,custom.line]);
+  await assert.rejects(monitored.poll(retailPeer,body),denied);
+});

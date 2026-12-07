@@ -570,16 +570,18 @@ export function createWeeklyCollaboration(pool) {
 
   function waitForChange(scope, signal, timeout) {
     return new Promise(resolve => {
-      if (signal?.aborted) return resolve();
-      const done = () => {
+      if (signal?.aborted) return resolve(false);
+      const finish = changed => {
         clearTimeout(timer);
-        events.off(scope.key,done);
-        signal?.removeEventListener('abort',done);
-        resolve();
+        events.off(scope.key,onChange);
+        signal?.removeEventListener('abort',onAbort);
+        resolve(changed);
       };
-      const timer = setTimeout(done,timeout);
-      events.once(scope.key,done);
-      signal?.addEventListener('abort',done,{once:true});
+      const onChange = () => finish(true);
+      const onAbort = () => finish(false);
+      const timer = setTimeout(onAbort,timeout);
+      events.once(scope.key,onChange);
+      signal?.addEventListener('abort',onAbort,{once:true});
     });
   }
 
@@ -594,8 +596,13 @@ export function createWeeklyCollaboration(pool) {
       if (remaining<=0) return null;
       // A notice can race with the read or leave this caller's visible state unchanged.
       // Keep its request waiting instead of prompting another immediate poll.
-      if (sequence===start) await waitForChange(scope,signal,remaining);
-      else await waitForChange(scope,signal,Math.min(remaining,100));
+      if (sequence===start) {
+        // The browser immediately polls again after a quiet timeout. Its next
+        // request refreshes access and state, including writes from other paths.
+        if (!await waitForChange(scope,signal,remaining)) return null;
+      } else {
+        await waitForChange(scope,signal,Math.min(remaining,100));
+      }
     }
   }
 
