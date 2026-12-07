@@ -613,6 +613,18 @@ test('approval removal affects new rolling rows while saved report snapshots rem
   assert.equal(original.progress, '当期本人完成反馈');
 });
 
+test('only the current formal report history exposes submission of the assignee’s completed coordination', () => {
+  const h = harness();
+  enableApproval(h);
+  const own = savedReportCoord('one',{owner_id:'owner',status:'completed',progress:'已完成'});
+  const other = savedReportCoord('two',{owner_id:'other',status:'completed',progress:'已完成'});
+  const snapshot = report('42',{author_id:'lead',biz:{followups:[own,other]},
+    progress_recognition:[own,other].map(item=>({source_key:item.source_key,owner_id:item.owner_id,status:'awaiting_date',coordination_review_candidate:true}))});
+  assert.doesNotMatch(h.api.snapshotHtml(snapshot), /提交管理员审核/);
+  assert.equal((h.api.snapshotHtml(snapshot,{coordinationReview:true}).match(/提交管理员审核/g) || []).length,1);
+  assert.doesNotMatch(h.api.snapshotHtml({...snapshot,submitted_at:null},{coordinationReview:true}), /提交管理员审核/);
+});
+
 test('current-week meeting feedback uses live task revision while preserving prior completion history', () => {
   const h = harness();
   h.S.reports = [previous([saved('meeting:p1:current-live', { source_type: 'meeting', status: 'completed',
