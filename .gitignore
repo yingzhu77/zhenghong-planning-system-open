@@ -372,6 +372,7 @@
 !/db/058-project-material-search.sql
 !/db/059-monthly-summary-completions.sql
 !/db/060-admin-import-diagnostics.sql
+!/db/061-admin-coordination-completion-review.sql
 !/server/admin-import-diagnostics.mjs
 !/server/project-material-search.mjs
 !/server/monthly-summary-completions.mjs

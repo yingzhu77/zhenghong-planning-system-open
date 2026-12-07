@@ -73,6 +73,7 @@ services:
       - ./db/058-project-material-search.sql:/docker-entrypoint-initdb.d/058-project-material-search.sql:ro
       - ./db/059-monthly-summary-completions.sql:/docker-entrypoint-initdb.d/059-monthly-summary-completions.sql:ro
       - ./db/060-admin-import-diagnostics.sql:/docker-entrypoint-initdb.d/060-admin-import-diagnostics.sql:ro
+      - ./db/061-admin-coordination-completion-review.sql:/docker-entrypoint-initdb.d/061-admin-coordination-completion-review.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
       interval: 5s

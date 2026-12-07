@@ -195,7 +195,7 @@
     var wanted = key();
     var current = data && dataKey === wanted ? data : null, menus = catalog || {};
     var html = '<section class="card completion-statistics"><div class="cardhd"><h3>员工事项完成统计</h3><button type="button" class="btn" onclick="CompletionStatistics.refresh()"' + (busy ? ' disabled' : '') + '>刷新统计</button></div>'
-      + '<details class="notice completion-statistics-explain"><summary>统计口径</summary><p>按实际完成日期归入所选区间，审核通过且来源仍有效的事项计入已审完成。协调事项由发起人审核，其他事项按原审核权限办理。按申请时保存的执行截止时间区分按时／延期；无有效截止日期单列无法判定。延期批准单独统计，事项继续办理。「填报未完成」取所选报告周内同一计划事项的最新正式反馈，只计明确未完成且当前未销项的事项。</p></details>'
+      + '<details class="notice completion-statistics-explain"><summary>统计口径</summary><p>按实际完成日期归入所选区间，审核通过且来源仍有效的事项计入已审完成。协调完成申请可由发起人或管理员审核。按申请时保存的执行截止时间区分按时／延期；无有效截止日期单列无法判定。延期批准单独统计，事项继续办理。「填报未完成」取所选报告周内同一计划事项的最新正式反馈，只计明确未完成且当前未销项的事项。</p></details>'
       + '<div class="completion-statistics-period"><button type="button" class="btn" onclick="CompletionStatistics.period(\'week\')">本周</button><button type="button" class="btn" onclick="CompletionStatistics.period(\'month\')">本月</button><span class="muted">北京时间，含起止日</span></div>'
       + '<div class="completion-statistics-filters">'
       + '<label>开始日期<input type="date" value="' + esc(filters.start) + '" onchange="CompletionStatistics.filter(\'start\',this.value)"></label>'

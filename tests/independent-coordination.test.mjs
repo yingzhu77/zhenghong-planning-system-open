@@ -94,10 +94,10 @@ test('creation checks active project membership and direct SQL prevents identity
   assert.notEqual(new Date(raw.rows[0].created_at).getUTCFullYear(), 2000);
 });
 
-test('standalone source identity is precise and only the origin confirms completion, retaining owner and audit records', async t => {
+test('standalone source identity lets its origin or administrator confirm completion, retaining owner and audit records', async t => {
   const f = await fixture(t), source = await f.create();
   const preview = await previewCompletion(f.pool, owner, { source_key: source.source_key });
-  assert.equal(preview.kind, 'coord'); assert.equal(preview.report_id, undefined); assert.equal(preview.review_authority, 'initiator'); assert.equal(preview.can_review, false);
+  assert.equal(preview.kind, 'coord'); assert.equal(preview.report_id, undefined); assert.equal(preview.review_authority, 'initiator_or_ops'); assert.equal(preview.can_review, false);
   await assert.rejects(previewCompletion(f.pool, origin, { source_key: source.source_key }), e => e.status === 403);
   await assert.rejects(previewCompletion(f.pool, other, { source_key: source.source_key }), e => [403, 404].includes(e.status));
   await assert.rejects(previewCompletion(f.pool, owner, { source_key: 'coord:independent-res:123' }), e => e.status === 400);
@@ -108,10 +108,10 @@ test('standalone source identity is precise and only the origin confirms complet
   assert.equal(pending.report_id, null); assert.equal(pending.owner_id, owner.id);
   const initiated = await listCompletions(f.pool, origin, { review_scope: 'initiated' });
   assert.equal(initiated.length, 1); assert.equal(initiated[0].can_review, true);
-  for (const caller of [owner, other, ops]) await assert.rejects(reviewCompletion(f.pool, caller, review(pending)), e => e.status === 403);
-  assert.equal((await listCompletions(f.pool, ops, { id: pending.id }))[0].can_review, false);
-  const approved = await reviewCompletion(f.pool, origin, review(pending));
-  assert.equal(approved.reviewer_id, origin.id); assert.equal(approved.status, 'approved');
+  for (const caller of [owner, other]) await assert.rejects(reviewCompletion(f.pool, caller, review(pending)), e => e.status === 403);
+  assert.equal((await listCompletions(f.pool, ops, { id: pending.id }))[0].can_review, true);
+  const approved = await reviewCompletion(f.pool, ops, review(pending));
+  assert.equal(approved.reviewer_id, ops.id); assert.equal(approved.status, 'approved');
   await assert.rejects(reviewCompletion(f.pool, origin, review(pending)), e => e.code === 'revision_conflict');
   const reopened = await reviewCompletion(f.pool, origin, review(approved, 'reopen', '核实补充结果'));
   const again = await apply(f, source, { expected_revision: reopened.revision });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import * as Y from 'yjs';
 import { createApp } from '../server/app.mjs';
+import { createCoordinationTask } from '../server/coordination-tasks.mjs';
 import { reportWeekStart } from '../server/database.mjs';
 import { hashPassword } from '../server/password.mjs';
 import { seedDemo } from '../scripts/seed-demo.mjs';
@@ -48,7 +49,7 @@ async function createFixture(t) {
   });
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const week = reportWeekStart(today);
-  return { admin, accounts, week, month: week.slice(0, 7), base: 'http://127.0.0.1:' + server.address().port };
+  return { admin, pool, accounts, week, month: week.slice(0, 7), base: 'http://127.0.0.1:' + server.address().port };
 }
 
 async function login(browser, fixture, id, errors, requests) {
@@ -85,6 +86,86 @@ async function expectSharedReportLayout(page) {
   await expect(form.locator('.report-attachment-upload')).toBeVisible();
   await expect(form.locator('#report-attachment-upload')).toBeEnabled();
 }
+
+test('管理员从待审核逐条销掉往期周报与独立协调的完成申请，保留未销项待办', {timeout: 90000}, async t => {
+  const fixture = await createFixture(t);
+  const initiatorId = 'design-pilot-lead', ownerId = 'design-pilot-editor';
+  const fromWeek = days => new Date(Date.parse(fixture.week + 'T00:00:00Z') + days*86400000).toISOString().slice(0,10);
+  const due = fromWeek(-27), completedOn = fromWeek(-24);
+  const historical = '核对往期工作面交接', standalone = '核对独立协调资料', pending = '局部完成仍需移交';
+  const [report] = (await fixture.admin.query(`INSERT INTO public.reports(project_id,line,period,author_id,author_name,coord_items,submitted_at)
+    VALUES('hf','设计部',$1,$2,'匿名设计提报人',$3::jsonb,$4::timestamp AT TIME ZONE 'Asia/Shanghai') RETURNING id::text AS id`,
+    [fromWeek(-28),initiatorId,JSON.stringify([
+      {source_id:'old-due',who_id:ownerId,who:'匿名设计协作者',what:historical,by:due},
+      {source_id:'partial',who_id:ownerId,who:'匿名设计协作者',what:pending,by:due}
+    ]),fromWeek(-26)])).rows;
+  const historicKey = 'coord:hf:'+report.id+':coord:old-due', partialKey = 'coord:hf:'+report.id+':coord:partial';
+  const browser = await chromium.launch({channel:'msedge',headless:true});
+  t.after(()=>browser.close());
+  const errors=[], requests=[];
+  const [operator,owner] = await Promise.all([
+    login(browser,fixture,'demo-ops',errors,requests),login(browser,fixture,ownerId,errors,requests)
+  ]);
+  const post = (page,route,data) => page.request.post(fixture.base+route,{headers:{Origin:fixture.base},data});
+  async function api(page,route,data) {
+    const response=await post(page,route,data), result=await response.json();
+    assert.equal(response.status(),200,JSON.stringify(result.error));
+    return result.data;
+  }
+  // Seed a standalone coordination created through the legacy entry point.
+  const source = await createCoordinationTask(fixture.pool,{id:initiatorId},{id:randomUUID(),project_id:'hf',owner_id:ownerId,what:standalone,due});
+  await api(operator,'/api/weekly-collaboration/settings',{project_id:'hf',line:'设计部',week:fixture.week,submitter_id:ownerId,member_ids:[]});
+  async function apply(source_key,fields) {
+    const preview = await api(owner,'/api/completions/preview',{source_key});
+    return api(owner,'/api/completions/request',{source_key,source_version:preview.source_version,...fields});
+  }
+  const note = '承办人已完成并移交，资料已复核';
+  const old = await apply(historicKey,{completion_date:completedOn,completion_note:note});
+  const independent = await apply(source.source_key,{completion_date:completedOn,completion_note:note});
+  const extension = await apply(partialKey,{request_type:'extension',requested_due:fromWeek(4),completion_note:'甲处已完成，乙处仍待交接'});
+  const review = row => ({id:row.id,expected_revision:row.revision,decision:'approve',note:''});
+  assert.equal((await post(owner,'/api/completions/review',review(old))).status(),403);
+  assert.equal((await post(operator,'/api/completions/review',review(extension))).status(),403);
+
+  await openWorkspace(owner);
+  const backlog = owner.locator('.reporter-followup-table');
+  const pendingRow = (key) => backlog.locator('[data-followup-key="'+key+'"]');
+  await expect(pendingRow(historicKey)).toContainText('待审核');
+  await expect(pendingRow(source.source_key)).toContainText('待审核');
+  await expect(pendingRow(partialKey)).toContainText('延期待审核');
+  await operator.getByRole('button',{name:'事项管理',exact:true}).click();
+  await operator.getByRole('button',{name:'完成与延期审核',exact:true}).click();
+  const queue = operator.locator('.completion-queue');
+  const queueRow = item => queue.getByRole('row').filter({hasText:item});
+  const dialog = operator.getByRole('dialog',{name:'事项申报与审核'});
+  await expect(queueRow(pending).getByRole('button',{name:'审核销项',exact:true})).toHaveCount(0);
+  for (const [item,application] of [[historical,old],[standalone,independent]]) {
+    await queueRow(item).getByRole('button',{name:'审核销项',exact:true}).click();
+    await expect(dialog).toContainText(note);
+    await expect(dialog).toContainText(completedOn);
+    const reviewing = operator.waitForResponse(response=>response.url().endsWith('/api/completions/review'));
+    await dialog.getByRole('button',{name:'通过并销项',exact:true}).click();
+    const result = await reviewing;
+    assert.equal(result.status(),200);
+    const saved = (await result.json()).data;
+    assert.equal(saved.id,application.id);
+    assert.equal(saved.owner_id,ownerId);
+    assert.equal(saved.reviewer_id,'demo-ops');
+    await expect(dialog).toContainText('已审核销项');
+    await dialog.getByRole('button',{name:'关闭审核详情'}).click();
+    await expect(queueRow(item)).toHaveCount(0);
+  }
+  await queue.getByLabel('审核状态').selectOption('approved');
+  await expect(queueRow(historical)).toContainText('已审核销项');
+  await expect(queueRow(standalone)).toContainText('已审核销项');
+  await owner.getByRole('button',{name:'更新待办事项',exact:true}).click();
+  await expect(pendingRow(historicKey)).toHaveCount(0);
+  await expect(pendingRow(source.source_key)).toHaveCount(0);
+  await expect(pendingRow(partialKey)).toContainText('延期待审核');
+  const [retained] = (await fixture.admin.query("SELECT coord_items FROM public.reports WHERE id=$1",[report.id])).rows;
+  assert.deepEqual(retained.coord_items.map(item=>item.what),[historical,pending]);
+  assert.deepEqual(errors,[]);
+});
 
 test('弘坊基准节点分期展示、保存回读并沿原完成与延期权限办理', { timeout: 90000 }, async t => {
   const fixture = await createFixture(t);

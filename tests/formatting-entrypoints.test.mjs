@@ -118,7 +118,7 @@ test('completion, extension and reviewer dialogs outside planning shell format t
     const reviewEditor = await formatSelection(page, 'completion_review_note', '已复核，可以销项');
     assert.equal(await reviewEditor.evaluate(element => !!element.closest('.planning-shell')), false);
     await page.screenshot({ path: path.join(artifacts, 'completion-review-dialog.png'), fullPage: true });
-    await page.getByRole('button', { name: '审核通过', exact: true }).click();
+    await page.getByRole('button', { name: '通过并销项', exact: true }).click();
     await expect(page.locator('.completion-detail .rt-red strong')).toHaveText(['已核验整改并完成验收', '已复核，可以销项']);
     const reviewed = await page.evaluate(() => ({ call: window.completionCalls.find(item => item.url.endsWith('/review')), row: window.formattingAudit.S.completions[0] }));
     assert.equal(reviewed.call.body.note, '已复核，可以销项');

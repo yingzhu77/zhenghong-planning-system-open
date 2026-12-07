@@ -41,10 +41,10 @@ async function extension(f, key) {
     request_type: 'extension', requested_due: '2026-11-01', completion_note: '匿名延期说明' });
 }
 
-test('only exact source author reviews coordination; list scopes and database policies preserve other boundaries', async t => {
+test('exact source author and administrator can review coordination completions with distinct audit identities', async t => {
   const f = await fixture(t), key = f.key('directed-completion');
   const preview = await previewCompletion(f.pool, recipient, { source_key: key });
-  assert.equal(preview.review_authority, 'initiator'); assert.equal(preview.can_review, false);
+  assert.equal(preview.review_authority, 'initiator_or_ops'); assert.equal(preview.can_review, false);
   const row = await apply(f, key), second = await apply(f, f.key('second-completion')), foreign = await apply(f, f.foreignKey);
   assert.equal((await listCompletions(f.pool, origin)).length, 0, 'default PM queue remains own applications');
   const initiated = await listCompletions(f.pool, origin, { review_scope: 'initiated', limit: 1 });
@@ -54,14 +54,23 @@ test('only exact source author reviews coordination; list scopes and database po
   assert.deepEqual(new Set([initiated[0].id, next[0].id]), new Set([row.id, second.id]));
   assert.equal((await listCompletions(f.pool, origin, { review_scope: 'initiated', id: foreign.id })).length, 0);
   assert.equal((await listCompletions(f.pool, other, { id: row.id })).length, 0);
-  assert.equal((await listCompletions(f.pool, ops, { id: row.id }))[0].can_review, false);
-  for (const caller of [recipient, other, ops, { id: 'coord-foreign' }]) await assert.rejects(reviewCompletion(f.pool, caller, review(row)), e => e.status === 403);
+  assert.equal((await listCompletions(f.pool, ops, { id: row.id }))[0].can_review, true);
+  for (const caller of [recipient, other, { id: 'coord-foreign' }]) await assert.rejects(reviewCompletion(f.pool, caller, review(row)), e => e.status === 403);
   await assert.rejects(listCompletions(f.pool, ops, { review_scope: 'initiated' }), e => e.status === 403);
-  const rawOps = await withIdentity(f.pool, ops.id, client => client.query("UPDATE public.completion_requests SET status='approved' WHERE id=$1 RETURNING id", [row.id]));
-  assert.equal(rawOps.rows.length, 0);
-  await assert.rejects(withIdentity(f.pool, ops.id, client => client.query('SELECT app_private.lock_completion_source($1)', [row.id])), e => e.code === '42501');
+  await assert.rejects(withIdentity(f.pool, ops.id, client => client.query("UPDATE public.completion_requests SET status='approved',completion_note='伪造申请材料' WHERE id=$1", [row.id])), e => e.code === '42501');
+  const fallback = await reviewCompletion(f.pool, ops, review(foreign));
+  assert.equal(fallback.status, 'approved'); assert.equal(fallback.reviewer_id, ops.id);
+  const applicantCopy = (await listCompletions(f.pool, recipient, { id: foreign.id }))[0];
+  assert.equal(applicantCopy.status, 'approved');
+  assert.equal(applicantCopy.completion_note, foreign.completion_note);
+  assert.equal(applicantCopy.history[0].by, ops.id);
   const approved = await reviewCompletion(f.pool, origin, review(row));
   assert.equal(approved.status, 'approved'); assert.equal(approved.reviewer_id, origin.id); assert.equal(approved.can_review, true);
+  assert.equal((await listCompletions(f.pool, ops, { id: row.id }))[0].can_review, false);
+  await assert.rejects(reviewCompletion(f.pool, ops, review(approved, 'reopen', '核实第三方已审批事项')), e => e.status === 403);
+  const rawReopen = await withIdentity(f.pool, ops.id, client => client.query("UPDATE public.completion_requests SET status='reopened',review_note='核实第三方已审批事项' WHERE id=$1 RETURNING id", [row.id]));
+  assert.equal(rawReopen.rows.length, 0);
+  assert.equal((await reviewCompletion(f.pool, ops, review(fallback, 'reopen', '复核本人销项'))).status, 'reopened');
   assert.equal((await listCompletions(f.pool, recipient, { id: second.id }))[0].status, 'pending', 'one owner/source approval never completes another item');
   await assert.rejects(reviewCompletion(f.pool, origin, review(row)), e => e.code === 'revision_conflict');
   const reopened = await reviewCompletion(f.pool, origin, review(approved, 'reopen', '资料需要补核'));
@@ -72,6 +81,11 @@ test('only exact source author reviews coordination; list scopes and database po
 
 test('coordination extensions use origin confirmation and retained execution deadlines without completing the item', async t => {
   const f = await fixture(t), key = f.key('directed-completion'), request = await extension(f, key);
+  const operatorCopy = (await listCompletions(f.pool, ops, { id: request.id }))[0];
+  assert.equal(operatorCopy.review_authority, 'initiator'); assert.equal(operatorCopy.can_review, false);
+  const rawOperator = await withIdentity(f.pool, ops.id, client => client.query("UPDATE public.completion_requests SET status='approved' WHERE id=$1 RETURNING id", [request.id]));
+  assert.equal(rawOperator.rows.length, 0);
+  await assert.rejects(withIdentity(f.pool, ops.id, client => client.query('SELECT app_private.lock_completion_source($1)', [request.id])), e => e.code === '42501');
   await assert.rejects(reviewCompletion(f.pool, ops, review(request)), e => e.status === 403);
   const accepted = await reviewCompletion(f.pool, origin, review(request));
   assert.equal(accepted.request_type, 'extension'); assert.equal(accepted.status, 'approved');
@@ -94,6 +108,7 @@ test('source changes prevent approval, retain exact-origin rejection and enforce
   const changed = f.coords.map(item => item.source_id === 'directed-completion' ? { ...item, who_id: other.id, who: '同名匿名发起人' } : item);
   await f.admin.query('UPDATE public.reports SET coord_items=$1 WHERE id=$2', [JSON.stringify(changed), f.report.id]);
   await assert.rejects(reviewCompletion(f.pool, origin, review(row)), e => e.status === 409 && e.code === 'source_changed');
+  await assert.rejects(reviewCompletion(f.pool, ops, review(row)), e => e.status === 409 && e.code === 'source_changed');
   const sourceChanged = (await listCompletions(f.pool, origin, { review_scope: 'initiated', id: row.id }))[0];
   assert.equal(sourceChanged.source_changed, true); assert.equal(sourceChanged.can_review, true);
   const rejected = await reviewCompletion(f.pool, origin, review(row, 'reject', '接收人员已变更，请核实'));
@@ -138,7 +153,9 @@ test('migration retains historical operator decisions, auth, data and existing h
   await f.db.exec(migration); await f.db.exec(migration);
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await helperMeta(), meta);
   const old = (await listCompletions(f.pool, ops, { id: request.id }))[0];
-  assert.equal(old.reviewer_id, ops.id); assert.equal(old.status, 'approved'); assert.equal(old.can_review, false);
+  assert.equal(old.reviewer_id, ops.id); assert.equal(old.status, 'approved');
+  const historicalAuthority = await withIdentity(f.pool, ops.id, client => client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', [old.kind, old.source_key, old.project_id, old.report_id]));
+  assert.equal(historicalAuthority.rows[0].allowed, false);
   const reopened = await reviewCompletion(f.pool, origin, review(old, 'reopen', '按新责任人确认重新核实'));
   assert.equal(reopened.reviewer_id, origin.id);
   const detail = (await listCompletions(f.pool, origin, { id: request.id }))[0];
@@ -172,7 +189,7 @@ test('missing or mismatched coordination bindings never fall back to operator re
   assert.ok(withdrawn.revision > request.revision);
   const pending = await withIdentity(f.pool, recipient.id, async client => (await client.query("UPDATE public.completion_requests SET status='pending',report_id=NULL WHERE id=$1 RETURNING revision", [request.id])).rows[0]);
   for (const caller of [origin, recipient, other, ops]) {
-    const allowed = await withIdentity(f.pool, caller.id, async client => (await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', ['coord', key, 'coord-alpha', null])).rows[0].allowed);
+    const allowed = await withIdentity(f.pool, caller.id, async client => (await client.query("SELECT app_private.can_review_completion($1,$2,$3,$4,'completion','pending',NULL) AS allowed", ['coord', key, 'coord-alpha', null])).rows[0].allowed);
     assert.equal(allowed, false, caller.id + ' cannot review an unbound coordination request');
   }
   await assert.rejects(reviewCompletion(f.pool, ops, { id: request.id, expected_revision: pending.revision, decision: 'approve' }), e => e.status === 403);
@@ -183,7 +200,7 @@ test('missing or mismatched coordination bindings never fall back to operator re
     [key, 'coord-alpha', linked + 1000]
   ]) {
     for (const caller of [origin, ops]) {
-      const allowed = await withIdentity(f.pool, caller.id, async client => (await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', ['coord', badKey, project, report])).rows[0].allowed);
+      const allowed = await withIdentity(f.pool, caller.id, async client => (await client.query("SELECT app_private.can_review_completion($1,$2,$3,$4,'completion','pending',NULL) AS allowed", ['coord', badKey, project, report])).rows[0].allowed);
       assert.equal(allowed, false, 'mismatched key/project/report cannot change the review authority');
     }
   }

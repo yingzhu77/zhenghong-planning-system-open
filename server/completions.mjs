@@ -6,7 +6,8 @@ import { validateRichText } from './rich-text.mjs';
 
 const statuses = ['pending', 'approved', 'rejected', 'withdrawn', 'reopened'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const fields = 'id,source_key,source_version,project_id,kind,source_id,report_id,title,what,due,source_snapshot,owner_id,owner_name,request_type,requested_due::text AS requested_due,effective_due,completion_date::text AS completion_date,completion_note,status,review_note,rich_text,reviewer_id,reviewer_name,reviewed_at,approved_at,revision,created_at::text AS created_at,updated_at,app_private.can_review_completion(kind,source_key,project_id,report_id) AS can_review';
+const rowReviewPermission = 'app_private.can_review_completion(kind,source_key,project_id,report_id,request_type,status,reviewer_id)';
+const fields = 'id,source_key,source_version,project_id,kind,source_id,report_id,title,what,due,source_snapshot,owner_id,owner_name,request_type,requested_due::text AS requested_due,effective_due,completion_date::text AS completion_date,completion_note,status,review_note,rich_text,reviewer_id,reviewer_name,reviewed_at,approved_at,revision,created_at::text AS created_at,updated_at,' + rowReviewPermission + ' AS can_review';
 const fail = (status, message, code) => { throw new HttpError(status, message, code); };
 function input(value, allowed) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !allowed.includes(key))) fail(400, '完成申报请求格式不正确', 'invalid_completion');
@@ -63,9 +64,10 @@ function sourceChanged(row, source) {
       || (row.source_snapshot?.who_id ?? null) !== (source.source_snapshot?.who_id ?? null)
     : source.source_version !== row.source_version;
 }
-function reviewAuthority(row) {
+function reviewAuthority(row, requestType = row.request_type ?? 'completion') {
   const parts = String(row.source_key || '').split(':');
-  return row.kind === 'coord' && (parts.length === 3 || parts.length === 5 && parts[3] === 'coord') ? 'initiator' : 'ops';
+  if (row.kind !== 'coord' || !(parts.length === 3 || parts.length === 5 && parts[3] === 'coord')) return 'ops';
+  return requestType === 'extension' ? 'initiator' : 'initiator_or_ops';
 }
 function calendarDay(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
@@ -181,7 +183,7 @@ export async function requestCompletion(pool, user, request) {
     const records = (await client.query('SELECT * FROM public.completion_requests WHERE source_key=$1 AND owner_id=$2 FOR UPDATE', [key, user.id])).rows;
     if (records.some(row => row.status === 'pending')) fail(409, '该事项已有待审核申报，请先等待审核或撤回', 'invalid_transition');
     const prior = records.find(row => row.request_type === 'completion');
-    const reviewer = reviewAuthority(source) === 'initiator' ? '发起人' : '运营';
+    const reviewer = reviewAuthority(source) === 'initiator_or_ops' ? '发起人或管理员' : '运营';
     if (type === 'extension') {
       if (prior?.status === 'approved') fail(409, '该事项已完成，请先由' + reviewer + '重新开启', 'invalid_transition');
       if (request.expected_revision !== undefined) fail(400, '延期每次新建申请，请重新预览', 'invalid_completion');
@@ -223,14 +225,13 @@ export async function reviewCompletion(pool, user, request) {
     await actor(client, user, ['ops', 'pm']);
     // Read the key before acquiring the shared source lock; re-read and lock
     // the request afterward so every writer uses the same lock order.
-    const keyRow = (await client.query('SELECT source_key,app_private.can_review_completion(kind,source_key,project_id,report_id) AS allowed FROM public.completion_requests WHERE id=$1', [recordId])).rows[0];
+    const keyRow = (await client.query('SELECT source_key,' + rowReviewPermission + ' AS allowed FROM public.completion_requests WHERE id=$1', [recordId])).rows[0];
     if (!keyRow?.allowed) fail(403, '申报不存在或无权审核', 'completion_forbidden');
     await lockSource(client, keyRow.source_key);
-    const row = (await client.query('SELECT * FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
-    if (!row) fail(403, '申报不存在或当前审核权限已变更', 'completion_forbidden');
+    const row = (await client.query('SELECT *,' + rowReviewPermission + ' AS allowed FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
+    if (!row?.allowed) fail(403, '申报不存在或当前审核权限已变更', 'completion_forbidden');
     if (row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
     await ensurePlanNodeVisible(client, row);
-    if (!(await client.query('SELECT app_private.can_review_completion($1,$2,$3,$4) AS allowed', [row.kind, row.source_key, row.project_id, row.report_id])).rows[0].allowed) fail(403, '此协调事项由发起人确认，其他事项由运营审核', 'completion_forbidden');
     if (row.request_type === 'extension' && decision === 'reopen') fail(409, '已批准延期保留为历史，如需延后请另行申请', 'invalid_transition');
     if ((decision === 'reopen' && row.status !== 'approved') || (decision !== 'reopen' && row.status !== 'pending')) fail(409, '当前申报状态不支持此审核操作', 'invalid_transition');
     if (decision === 'approve') {

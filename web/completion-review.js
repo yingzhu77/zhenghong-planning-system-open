@@ -61,11 +61,16 @@
     return row.effective_status || row.status || 'none';
   }
   function isExtension(row) { return row && row.request_type === 'extension'; }
+  function isInitiatorAuthority(row) { return row && ['initiator', 'initiator_or_ops'].includes(row.review_authority); }
   function canReview(row) {
-    return !!row && (role() === 'ops' ? row.can_review !== false : role() === 'pm' && row.can_review === true && row.review_authority === 'initiator');
+    return !!row && (role() === 'ops' ? row.can_review !== false : role() === 'pm' && row.can_review === true && isInitiatorAuthority(row));
   }
   function isCoordination(key) { return typeof key === 'string' && (/^coord:[^:]+:[^:]+:coord:/.test(key) || /^coord:[^:]+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)); }
-  function reviewerName(key, row) { return row && row.review_authority === 'initiator' || isCoordination(key) ? '协调发起人' : '运营'; }
+  function reviewerName(key, row, extension) {
+    if (isInitiatorAuthority(row) || isCoordination(key)) return extension ? '协调发起人' : '协调发起人或管理员';
+    return '运营';
+  }
+  function projectName(id) { return (S.projects || []).find(function (project) { return project.id === id; })?.name || id || ''; }
   function combinedRows() {
     var rows = new Map();
     (S.completions || []).concat(initiated && initiated.ready ? initiated.rows : []).forEach(function (row) {
@@ -241,11 +246,13 @@
     capture(m); stash(m.readOnly); m.loading = true; m.error = ''; cfg.render();
     try {
       var loaded;
-      if (m.initiated || role() === 'pm' && m.owner_id !== S.uid) {
-        var refreshed = await cfg.request('/api/completions/list', { review_scope: 'initiated', id: m.record_id || m.row && m.row.id });
+      var byInitiator = m.initiated || role() === 'pm' && m.owner_id !== S.uid;
+      var recordId = m.record_id || m.row?.id;
+      if ((byInitiator || role() === 'ops') && recordId) {
+        var refreshed = await cfg.request('/api/completions/list', byInitiator ? { review_scope: 'initiated', id: recordId } : { id: recordId });
         var rows = check(refreshed);
         if (!active(m)) return;
-        if (!Array.isArray(rows) || !rows.length) { m.readOnly = true; throw new Error('当前已无此协调事项的发起审核权限，请刷新列表核对'); }
+        if (!Array.isArray(rows) || !rows.length) { m.readOnly = true; throw new Error('当前无法读取此审核记录，请刷新列表核对'); }
         updateLocal(rows[0]); loaded = true;
       } else loaded = await cfg.loadData(['completions'], true);
       if (!active(m)) return;
@@ -287,8 +294,9 @@
       var requested = new Date(m.requested_due + 'T00:00:00Z'), due = m.preview.effective_due || m.preview.due || '';
       if (!/^\d{4}-\d{2}-\d{2}$/.test(m.requested_due) || !Number.isFinite(requested.getTime()) || requested.toISOString().slice(0, 10) !== m.requested_due) return cfg.toast('请填写有效的申请延期日期', 'err');
       if (due && m.requested_due <= due) return cfg.toast('申请延期日期须晚于当前执行截止时间', 'err');
-      if (!m.completion_note.trim()) return cfg.toast('请填写延期原因，供' + reviewerName(m.key, m.row) + '审核', 'err');
-      return mutate('/api/completions/request', { source_key: m.key, source_version: m.preview.source_version, request_type: 'extension', requested_due: m.requested_due, completion_note: m.completion_note.trim(), rich_text: noteFormatting(m, 'completion_note', m.completion_note.trim()) }, '延期申请已提交，' + reviewerName(m.key, m.row) + '审核通过后生效；事项继续办理');
+      var extensionReviewer = reviewerName(m.key, m.row, true);
+      if (!m.completion_note.trim()) return cfg.toast('请填写延期原因，供' + extensionReviewer + '审核', 'err');
+      return mutate('/api/completions/request', { source_key: m.key, source_version: m.preview.source_version, request_type: 'extension', requested_due: m.requested_due, completion_note: m.completion_note.trim(), rich_text: noteFormatting(m, 'completion_note', m.completion_note.trim()) }, '延期申请已提交，' + extensionReviewer + '审核通过后生效；事项继续办理');
     }
     var date = new Date(m.completion_date + 'T00:00:00Z');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(m.completion_date) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== m.completion_date) return cfg.toast('请填写有效的实际完成日期', 'err');
@@ -322,7 +330,8 @@
     var row = m.row, source = m.preview || row && snapshot(row) || {};
     var recordSource=row && snapshot(row), monthlyReview=recordSource?.monthly_summary_review;
     return '<div class="completion-detail"><h4>' + esc(source.title || row && row.title || '事项资料') + '</h4><div class="completion-source-content">' + sourceWhat(source, row) + '</div>'
-      + '<p class="muted">' + esc(KIND[source.kind || row && row.kind] || '工作事项') + ' · 原计划日期：' + esc(source.original_due || source.due || row && row.due || '未设置')
+      + '<p class="muted">' + (row && role() === 'ops' ? esc(projectName(row.project_id)) + ' · ' : '')
+      + esc(KIND[source.kind || row && row.kind] || '工作事项') + ' · 原计划日期：' + esc(source.original_due || source.due || row && row.due || '未设置')
       + ' · 执行截止：' + esc(source.effective_due || row && row.effective_due || source.due || row && row.due || '未设置') + '</p>'
       + (row ? '<p>承办人：' + esc(row.owner_name || row.owner_id) + '　' + badgeRow(row) + '</p>'
         + (monthlyReview ? '<p class="muted">销项依据：'+esc(String(recordSource.plan_month || '').slice(0,7))+' 月度完成汇总 · '+esc(recordSource.line)+
@@ -342,7 +351,7 @@
       if (own && (!row || !['pending', 'approved'].includes(row.status) || isExtension(row) && row.status === 'approved')) {
         var extension = m.request_type === 'extension';
         form = '<div class="completion-request-form"><label>申报类型<select id="completion_request_type" onchange="CompletionReview.changeType(this.value)"><option value="completion"' + (!extension ? ' selected' : '') + '>完成申报（按时／延期完成）</option><option value="extension"' + (extension ? ' selected' : '') + '>申请延期</option></select></label>'
-          + (extension ? '<label>申请延期至<input id="completion_requested_due" type="date" value="' + esc(m.requested_due) + '"></label><p class="muted">延期由' + reviewerName(m.key, row) + '审核后生效，保留原计划日期与审批记录。</p>'
+          + (extension ? '<label>申请延期至<input id="completion_requested_due" type="date" value="' + esc(m.requested_due) + '"></label><p class="muted">延期由' + reviewerName(m.key, row, true) + '审核后生效，保留原计划日期与审批记录。</p>'
             : '<label>实际完成日期<input id="completion_date" type="date" value="' + esc(m.completion_date) + '" onchange="CompletionReview.dateChanged()"></label><p class="completion-category">申报类别：<b>' + completionCategory(m) + '</b><span class="muted">按执行截止时间自动判断</span></p>')
           + '<label>' + (extension ? '延期原因' : '完成说明') + '<textarea id="completion_note" data-rich rows="4" maxlength="10000" placeholder="' + (extension ? '说明延期原因及新的完成安排' : '说明完成结果及可核验依据') + '">' + esc(m.completion_note) + '</textarea></label>'
           + '<button type="button" class="btn primary" onclick="CompletionReview.request()"' + (!m.preview || !m.preview.source_version ? ' disabled' : '') + '>' + (extension ? '提交延期申请' : '提交完成申请') + '</button></div>';
@@ -351,7 +360,8 @@
       if (own && row && !isExtension(row) && row.status === 'approved' && effective(row) !== 'approved') form += '<p class="completion-warning">请联系' + (isCoordination(m.key) ? '协调发起人' : '管理员') + '核对并重新打开原审核记录，再提交新的完成申请。</p>';
       if (reviewer && row && ['pending', 'approved'].includes(row.status) && !(isExtension(row) && row.status === 'approved')) {
         form += '<label>审核说明<textarea id="completion_review_note" data-rich rows="3" maxlength="10000" placeholder="退回或重新打开必须填写原因">' + esc(m.review_note) + '</textarea></label><div class="completion-review-actions">';
-        if (row.status === 'pending') form += '<button type="button" class="btn primary" onclick="CompletionReview.review(\'approve\')"' + (['source_changed', 'source_missing', 'source_access_lost'].includes(effective(row)) ? ' disabled' : '') + '>审核通过</button><button type="button" class="btn" onclick="CompletionReview.review(\'reject\')">退回</button>';
+        if (row.status === 'pending') form += '<button type="button" class="btn primary" onclick="CompletionReview.review(\'approve\')"' + (['source_changed', 'source_missing', 'source_access_lost'].includes(effective(row)) ? ' disabled' : '')
+          + '>' + (role() === 'ops' && !isExtension(row) ? '通过并销项' : '审核通过') + '</button><button type="button" class="btn" onclick="CompletionReview.review(\'reject\')">退回</button>';
         else if (!isExtension(row)) form += '<button type="button" class="btn" onclick="CompletionReview.review(\'reopen\')">重新打开事项</button>';
         form += '</div>';
       }
@@ -469,7 +479,7 @@
       && (!query.project_id || row.project_id === query.project_id) && (!query.status || query.status === 'all' || row.status === query.status); });
     return '<section class="card completion-queue completion-initiated"><div class="cardhd"><h3>我发起的协调事项审核<span class="chip">已加载 ' + rows.length + ' 条</span></h3>'
       + '<button type="button" class="btn" onclick="CompletionReview.refreshInitiated()"' + disabled + '>刷新发起事项</button></div>'
-      + '<p class="muted">由原协调事项的发起人审核承办人的完成与延期申请。审核通过才销项；延期批准后事项继续办理。</p><div class="completion-filters">'
+      + '<p class="muted">可审核本人发起的协调事项。完成申请也可由管理员审核。延期批准后按新期限继续办理。</p><div class="completion-filters">'
       + '<label>项目<select onchange="CompletionReview.filterInitiated(\'project_id\',this.value)"' + disabled + '>' + filterOptions((S.projects || []).map(function (project) { return [project.id, project.name || project.id]; }), query.project_id, '全部项目') + '</select></label>'
       + '<label>审核状态<select onchange="CompletionReview.filterInitiated(\'status\',this.value)"' + disabled + '>' + filterOptions(['pending', 'approved', 'rejected', 'withdrawn', 'reopened'].map(function (status) { return [status, LABEL[status]]; }), query.status === 'all' ? '' : query.status, '全部状态') + '</select></label></div>'
       + (initiated.error ? '<p class="completion-error" role="alert">' + esc(initiated.error) + '；已加载记录保留。</p>' : '')
@@ -506,7 +516,7 @@
     var selected = allowed.filter(function (row) { return !filters.kind || (row.kind || snapshot(row).kind) === filters.kind; });
     var projects = S.projects || [], more = !!(S.completionMeta && S.completionMeta.has_more), disabled = queryBusy || pageBusy ? ' disabled' : '';
     return '<section class="card completion-queue"><div class="cardhd"><h3>' + (all ? '事项完成与延期审核' : '我的事项申请') + '<span class="chip">已加载匹配 ' + selected.length + ' 项</span></h3></div>'
-      + '<p class="muted">按事项与承办人逐条审核。完成申请通过才销项；延期批准仅更新执行截止时间，事项继续办理。</p><div class="completion-filters">'
+      + '<p class="muted">' + (role() === 'ops' && all ? '选择「审核销项」，逐条核对承办人的完成日期和说明。审核通过后，该事项退出承办人的待处理清单。' : '按事项与承办人逐条审核。完成申请通过才销项。') + '延期批准后按新期限继续办理。</p><div class="completion-filters">'
       + '<label>项目<select onchange="CompletionReview.filter(\'project_id\',this.value)"' + disabled + '>' + filterOptions(projects.map(function (p) { return [p.id, p.name || p.id]; }), filters.project_id, '全部项目') + '</select></label>'
       + '<label>事项类型（已加载范围）<select onchange="CompletionReview.filter(\'kind\',this.value)"' + disabled + '>' + filterOptions(categories.map(function (k) { return [k, KIND[k]]; }), filters.kind, '全部类型') + '</select></label>'
       + '<label>审核状态<select onchange="CompletionReview.filter(\'status\',this.value)"' + disabled + '>' + filterOptions(['pending', 'approved', 'rejected', 'withdrawn', 'reopened'].map(function (k) { return [k, LABEL[k]]; }), filters.status, '全部状态') + '</select></label></div>'
@@ -514,9 +524,11 @@
       + (queryBusy ? '<p role="status">正在按筛选条件读取审核记录…</p>' : selected.length ? '<div class="tablewrap"><table><thead><tr><th>事项与来源</th><th>承办人</th><th>申报类别／日期</th><th>审核状态</th><th>操作</th></tr></thead><tbody>' + selected.map(function (row) {
         var source = snapshot(row), token = register(row.source_key, { owner_id: row.owner_id, readOnly: readonly || role() === 'ops' && !canReview(row), id: row.id });
         return '<tr><td><b>' + esc(source.title || row.title || '工作事项') + '</b><div class="completion-source-content">' + sourceWhat(source, row) + '</div>'
-          + '<small class="muted">' + esc(KIND[source.kind || row.kind] || '工作事项') + ' · ' + esc(source.due || row.due || '未设最晚时间') + '</small></td><td>' + esc(row.owner_name || row.owner_id) + '</td>'
+          + '<small class="muted">' + (all ? esc(projectName(row.project_id)) + ' · ' : '')
+          + esc(KIND[source.kind || row.kind] || '工作事项') + ' · ' + esc(source.due || row.due || '未设最晚时间') + '</small></td><td>' + esc(row.owner_name || row.owner_id) + '</td>'
           + '<td><span class="completion-request-kind">' + (isExtension(row) ? '申请延期' : row.completion_category ? categoryLabel(row) : '完成申请')
-          + '</span><div>' + esc(isExtension(row) ? row.requested_due || '—' : row.completion_date || '—') + '</div></td><td>' + badgeRow(row) + '</td><td><button type="button" class="btn" onclick="CompletionReview.openKey(' + token + ')">' + (canReview(row) && row.status === 'pending' ? '审核' : '查看') + '</button></td></tr>';
+          + '</span><div>' + esc(isExtension(row) ? row.requested_due || '—' : row.completion_date || '—') + '</div></td><td>' + badgeRow(row) + '</td><td><button type="button" class="btn" onclick="CompletionReview.openKey(' + token + ')">'
+          + (canReview(row) && row.status === 'pending' ? (role() === 'ops' && !isExtension(row) ? '审核销项' : '审核') : '查看') + '</button></td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="empty">' + (more ? '已加载范围内没有完成申请命中当前条件；后续记录尚未读取，可继续加载。' : '已加载范围内没有完成申请命中当前条件。') + '</div>')
       + '<div class="completion-pagination"><p class="muted">已加载 ' + allowed.length + ' 条审核记录' + (filters.kind ? '，当前类型匹配 ' + selected.length + ' 条' : '') + '。'
       + (more ? '还有后续记录，以上仅为已加载部分。' : S.completionMeta ? '当前查询已读取完毕。' : '') + '</p>'

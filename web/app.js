@@ -5183,7 +5183,8 @@
     }).join('');
 
     var direct=(S.coordinationTasks || []).filter(function(row){return !S.filters.project || row.project_id===S.filters.project;});
-    var directHtml='<section class="card"><div class="cardhd"><h3>独立协调事项<span class="chip">'+direct.length+' 项</span></h3></div><p class="muted">发起人直接提出，承办人办理，完成与延期由发起人确认；此处只读查看。</p>'
+    var directHtml='<section class="card"><div class="cardhd"><h3>独立协调事项<span class="chip">'+direct.length+' 项</span></h3></div><p class="muted">发起人可确认承办人的完成与延期申请。</p>'
+      +(S.profile.role==='ops'?'<p><button type="button" class="btn" onclick="App.view(\'completion\')">处理待审核销项</button></p>':'')
       +'<div class="tablewrap"><table><thead><tr><th>项目</th><th>发起人</th><th>承办人</th><th>具体事项</th><th>最晚日期</th><th>申报状态</th></tr></thead><tbody>'
       +(direct.length?direct.map(function(row){return '<tr><td>'+esc(projName(row.project_id))+'</td><td>'+esc(row.author_name || '')+'</td><td>'+esc(row.owner_name || '')+'</td><td style="white-space:pre-wrap">'+richItem(row,'what')+'</td><td>'+esc(sd(row.due))+'</td><td>'
         +(window.CompletionReview?window.CompletionReview.actionHtml(row.source_key || 'coord:'+row.project_id+':'+row.id,{owner_id:row.owner_id,readOnly:true}):'<span class="muted">等待承办人申报</span>')+'</td></tr>';}).join(''):'<tr><td colspan="6" class="empty">暂无独立协调事项。</td></tr>')+'</tbody></table></div></section>';
