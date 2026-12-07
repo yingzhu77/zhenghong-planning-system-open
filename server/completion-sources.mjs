@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { HttpError } from './errors.mjs';
 import { validateRichText } from './rich-text.mjs';
 import { businessModulesForProject, canUseBusinessModule, withBusinessModuleGrants } from './commercial-modules.mjs';
-import { canUseResidentialLine } from './report-lines.mjs';
+import { canUseResidentialLine, hasProjectReportingGrant } from './report-lines.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const reviewerRoles = new Set(['ops', 'president', 'pzo']);
@@ -55,6 +55,20 @@ function result(parsed, snapshot, fields) {
   return { source_key: parsed.key, source_version: sourceVersion, project_id: parsed.projectId,
     kind: parsed.kind, ...fields, source_snapshot: business };
 }
+export function milestoneCompletionSource(row) {
+  const key = 'milestone:' + row.project_id + ':' + row.id;
+  // Module authorization uses biz_line without changing existing fingerprints.
+  const { done, biz_line, ...snapshot } = row;
+  return result({ key, projectId: row.project_id, kind: 'milestone' }, snapshot, {
+    title: '节点计划', what: row.name, due: row.forecast_date || row.plan_date || '',
+    source_id: row.id, milestone_done: done
+  });
+}
+
+export const visibleCompletionPlanSql = `(
+  (kind <> 'milestone' AND NOT (kind = 'plan' AND split_part(source_key, ':', 1) = 'plan' AND split_part(source_key, ':', 4) = 'nodes'))
+  OR app_private.baseline_plan_enabled(project_id)
+)`;
 function sourceFormat(value, path, what) {
   const delta = value?.v === 1 ? value.fields?.[path] : undefined;
   if (!delta) return {};
@@ -110,7 +124,7 @@ async function resolveOwner(client, user, parsed, forOwnerId, cache) {
     return member ? { ...member, status: 'approved' } : undefined;
   });
   if (owner?.status !== 'approved' || owner.role !== 'pm') forbidden();
-  const project = await cached(cache, 'project:' + user.id + ':' + parsed.projectId, async () => (await client.query('SELECT id,project_type FROM public.projects WHERE id=$1', [parsed.projectId])).rows[0]);
+  const project = await cached(cache, 'project:' + user.id + ':' + parsed.projectId, async () => (await client.query("SELECT id,project_type,baseline_plan_enabled,to_jsonb(j)->'reporting_professions' AS reporting_professions FROM public.projects j WHERE id=$1", [parsed.projectId])).rows[0]);
   if (!project) forbidden();
   const member = await cached(cache, 'member:' + user.id + ':' + ownerId + ':' + parsed.projectId, async () => (await client.query('SELECT user_id FROM public.project_members WHERE project_id=$1 AND user_id=$2', [parsed.projectId, ownerId])).rows.length > 0);
   if (!member) forbidden();
@@ -163,12 +177,20 @@ export function reportCoordinationSourceItem(report, group, itemId) {
 async function resolveBaseSource(client, user, sourceKey, { forOwnerId, cache } = {}) {
   const parsed = parseSourceKey(sourceKey);
   const { caller, owner, project } = await resolveOwner(client, user, parsed, forOwnerId, cache);
+  if(project.baseline_plan_enabled===false && (parsed.kind==='milestone' || parsed.kind==='plan' && parsed.group==='nodes'))missing();
   const cacheKey = 'source:' + user.id + ':' + parsed.kind + ':' + parsed.projectId + ':' + parsed.id;
+  async function ownsLine(line) {
+    if (project.reporting_professions?.includes(line)) {
+      return cached(cache, 'custom-profession:'+JSON.stringify([owner.user_id,project.id,line]),
+        () => hasProjectReportingGrant(client,owner.user_id,project.id,line));
+    }
+    return project.project_type === 'com' ? canUseBusinessModule(owner,line,project.id) : canUseResidentialLine(owner,line);
+  }
   if (parsed.monthly) {
     const plan = await cached(cache, 'source:' + user.id + ':monthly:' + parsed.projectId + ':' + parsed.id,
       async () => (await client.query('SELECT id::text AS id,project_id,line,plan_month::text AS plan_month,items,rich_text,confirmed_by,confirmed_name,report_scope_id,scope_project_ids FROM public.monthly_plans WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
     if (!plan) missing();
-    if (plan.confirmed_by !== owner.user_id || (project.project_type === 'com' ? !canUseBusinessModule(owner, plan.line,project.id) : plan.line === '综合' || !canUseResidentialLine(owner, plan.line))) forbidden();
+    if (plan.confirmed_by !== owner.user_id || plan.line === '综合' || !await ownsLine(plan.line)) forbidden();
     await requireReportOwnerScope(client, user, plan, owner.user_id, cache);
     const item = sourceItem(plan.items, parsed);
     if (!text(item.name).trim()) missing();
@@ -191,13 +213,12 @@ async function resolveBaseSource(client, user, sourceKey, { forOwnerId, cache } 
       ...sourceFormat(rich_text, 'what', row.what) });
   }
   if (parsed.kind === 'milestone') {
-    const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line FROM public.milestones WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
+    const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line,biz_line FROM public.milestones WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
     if (!row) missing();
-    if (owner.discipline && row.line !== owner.discipline) forbidden();
-    // Existing node visibility is project + discipline; owner_name is not an ACL.
-    const { done, ...snapshot } = row;
-    return result(parsed, snapshot, { title: '节点计划', what: row.name, due: row.forecast_date || row.plan_date || '',
-      source_id: row.id, milestone_done: done });
+    if (row.project_id === 'hf' && row.biz_line) {
+      if (!await ownsLine(row.biz_line)) forbidden();
+    } else if (owner.discipline && row.line !== owner.discipline) forbidden();
+    return milestoneCompletionSource(row);
   }
   if (parsed.kind === 'leader') {
     const row = await cached(cache, cacheKey, async () => (await client.query('SELECT id::text AS id,project_id,period,kind,what,due,author_name,rich_text,owner_id FROM public.leader_notes WHERE project_id=$1 AND id=$2', [parsed.projectId, parsed.id])).rows[0]);
@@ -224,7 +245,7 @@ async function resolveBaseSource(client, user, sourceKey, { forOwnerId, cache } 
   if (!report) missing();
   await requireReportOwnerScope(client, user, report, owner.user_id, cache);
   const ownsReport = report.author_id === owner.user_id;
-  const writableScope = project.project_type === 'com' ? canUseBusinessModule(owner, report.line,project.id) : canUseResidentialLine(owner, report.line);
+  const writableScope = await ownsLine(report.line);
   if (parsed.kind === 'plan' && (!ownsReport || !writableScope)) forbidden();
   const items = parsed.kind === 'coord' && parsed.group === 'coord' ? report.coord_items : report.biz?.[parsed.group];
   const item = sourceItem(items, parsed);
@@ -278,7 +299,7 @@ export async function preloadOperatorCompletionSources(client, user, rows, cache
     if (!relevant.length) continue;
     const ids = [...new Set(relevant.map(({ parsed }) => parsed.id))];
     const sql = {
-      milestone: 'SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line FROM public.milestones WHERE id=ANY($1::bigint[])',
+      milestone: 'SELECT id::text AS id,project_id,name,plan_date::text AS plan_date,forecast_date::text AS forecast_date,done,key_name,level,is_key,standard,owner_dept,owner_name,source,plan_version,note,line,biz_line FROM public.milestones WHERE id=ANY($1::bigint[])',
       leader: 'SELECT id::text AS id,project_id,period,kind,what,due,author_name,rich_text,owner_id FROM public.leader_notes WHERE id=ANY($1::uuid[])',
       meeting: 'SELECT id::text AS id,project_id,owner_id,owner_name,title,what,due::text AS due,rich_text FROM public.reporter_tasks WHERE id=ANY($1::uuid[])',
       report: 'SELECT id::text AS id,project_id,period,author_id,author_name,line,coord_items,biz,rich_text,report_scope_id,scope_project_ids FROM public.reports WHERE id=ANY($1::bigint[])',

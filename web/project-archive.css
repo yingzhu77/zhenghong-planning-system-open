@@ -1,0 +1,54 @@
+.project-materials-search{display:flex;align-items:center;gap:8px;width:min(100%,770px);margin:12px auto 26px}
+.archive-search-input{display:flex;align-items:center;gap:12px;flex:1;min-width:0;min-height:44px;padding:0 13px;background:#fff;border:1px solid #bfcede;border-radius:8px}
+.archive-search-input:focus-within{outline:2px solid #2a68ad;outline-offset:1px}
+.archive-search-input input[type="search"]{width:100%;min-width:0;padding:10px 0;border:0;background:transparent;box-shadow:none;outline:none}
+.archive-search-icon{position:relative;flex:none;width:13px;height:13px;border:2px solid #4e6989;border-radius:50%;margin-right:3px}
+.archive-search-icon::after{position:absolute;content:"";width:6px;height:2px;background:#4e6989;right:-5px;bottom:-2px;transform:rotate(45deg)}
+.project-materials-search select{width:auto;min-height:44px;max-width:44%}
+.project-materials-search button{flex:none;min-height:44px;padding-inline:18px}
+.project-archive .archive-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-bottom:15px;margin-bottom:16px;border-bottom:1px solid #dfe7f1}
+.project-archive .archive-header h2{margin:0;font-size:20px}
+.archive-header-actions,.archive-entry-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px}
+.archive-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;margin-bottom:16px}
+.archive-groups button{display:flex;align-items:center;justify-content:space-between;gap:5px;min-height:40px;padding:7px 9px;background:#fff;color:#254769;border:1px solid #d4e1ef;border-radius:6px;text-align:left;font:inherit;font-size:13px}
+.archive-groups button:hover,.archive-groups button[aria-pressed="true"]{background:#e8f1ff;border-color:#b0c9ec;color:#164e90}
+.archive-groups button span{font-size:12px;font-variant-numeric:tabular-nums}
+.project-archive .archive-controls{display:flex;align-items:flex-end;flex-wrap:wrap;gap:9px;margin-bottom:14px}
+.project-archive .archive-field{display:flex;flex:1 1 110px;min-width:0;flex-direction:column;gap:4px;font-size:12px;color:#435b77}
+.project-archive .archive-controls select{width:100%;min-height:36px;padding:7px 24px 7px 8px;font:inherit}
+.planning-shell .project-archive .archive-table{width:100%;min-width:0;table-layout:fixed}
+.project-archive .archive-table th:first-child{width:38%}
+.project-archive .archive-table th:nth-child(2){width:24%}
+.project-archive .archive-table th:nth-child(3){width:17%}
+.project-archive .archive-table th:nth-child(4){width:21%}
+.project-archive .archive-table th,.project-archive .archive-table td{padding:10px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.project-archive .archive-table thead th{background:#eef3f9;color:#36516e}
+.project-archive .archive-entry:focus{outline:2px solid #2862a4;outline-offset:-2px;background:#edf4ff}
+.archive-title{font-weight:600;color:#132f50;line-height:1.5}
+.archive-title a,.archive-entry-actions a{color:#19579e;text-underline-offset:3px}
+.archive-entry-meta{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:4px;color:#536881;font-size:12px}
+.archive-note{margin-top:4px;color:#425b76;font-size:12px}
+.archive-note p{margin:4px 0;line-height:1.6}
+.archive-note summary{cursor:pointer;color:#305c8b}
+.archive-coverage{margin:0;padding:0;list-style:none;color:#3a5877;font-size:12px}
+.archive-coverage li+li{margin-top:4px}
+.archive-state{font-size:12px;color:#5d6c7d}
+.archive-state.is-available{color:#146949}
+.archive-entry-actions{font-size:13px}
+.archive-entry-actions a{padding-block:1px}
+.archive-feedback{margin:12px 0;color:#435b77;font-size:13px}
+.archive-all{margin-top:14px;text-align:center}
+#archive-more{margin-top:12px}
+@media(max-width:650px){
+  .project-materials-search{flex-wrap:wrap;margin-bottom:18px}
+  .archive-search-input{flex:1 0 100%;box-sizing:border-box}
+  .project-materials-search select{flex:1;max-width:none}
+  .archive-groups{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .planning-shell .project-archive .archive-table,.project-archive .archive-table tbody{display:block}
+  .project-archive .archive-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .project-archive .archive-entry{display:block;padding:8px 9px;border:1px solid #dce6f1;border-radius:7px;margin-bottom:7px}
+  .project-archive .archive-table td{display:grid;grid-template-columns:4.6em minmax(0,1fr);gap:5px 8px;padding:5px 0;border:0}
+  .project-archive .archive-table td::before{content:attr(data-label);font-size:12px;color:#48617a}
+  .project-archive .archive-table td[data-label="文件名称"]>div,.project-archive .archive-table td[data-label="文件名称"]>details{grid-column:2}
+}
+@media print{.project-materials-search,.archive-controls,.archive-header-actions,.archive-all,#archive-more{display:none!important}}

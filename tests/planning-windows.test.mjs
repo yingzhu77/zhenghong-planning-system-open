@@ -16,6 +16,9 @@ test('legacy week-only labels retain the same report scope and month as dated la
   assert.equal(W.periodStart('第1周', '2027-01-02'), '2027-01-04');
   assert.equal(W.periodStart('第53周', '2027-01-02'), '2026-12-28');
   assert.equal(W.periodStart('第54周', '2026-10-21'), '');
+  assert.equal(W.planMonthForWeek('第49周', '2026-12-01'), '2026-12');
+  assert.equal(W.planMonthForWeek('第53周（12.28–01.03）', '2027-01-02'), '2027-01');
+  assert.equal(W.planMonthForWeek('第54周', '2026-10-21'), '');
 });
 
 test('report week and rolling month use calendar boundaries across months, years and leap days', () => {
@@ -42,6 +45,20 @@ test('period identity includes the calendar year and anchors legacy labels to re
   assert.equal(W.samePeriod('第43周', '第43周', '2025-10-21', '2026-10-21'), false);
 });
 
+test('rolling plan starts at the actual Shanghai filing date, with bounded draft and historical fallbacks', () => {
+  const reports=[
+    {period:'2026-11-23',submitted_at:'2026-11-25T12:00:00Z'},
+    {period:'第48周（11.23–11.29）',submitted_at:'2026-11-26T17:00:00Z'},
+    {period:'2026-11-30',submitted_at:'2026-12-05T12:00:00Z'}
+  ];
+  assert.deepEqual(plain(W.rollingReportWindow('2026-11-23',reports,'2026-11-28')),
+    {start:'2026-11-27',end:'2026-12-26',exclusiveEnd:'2026-12-27'});
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-11-24').start,'2026-11-24');
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-12-01').start,'2026-11-29');
+  assert.equal(W.rollingReportWindow('2026-11-23',[],'2026-11-22').start,'2026-11-23');
+  assert.equal(W.rollingReportWindow('2026-11-23',[{...reports[0],submitted_at:'2026-12-02T00:00:00Z'}]).start,'2026-12-02');
+});
+
 test('automatic nodes require explicit scope, stable identity and the baseline plan date', () => {
   const rows = [
     { id: 1, project_id: 'alpha', name: '节点甲', plan_date: '2026-10-19', forecast_date: '2026-12-01', is_key: true, discipline: '工程' },
@@ -60,6 +77,33 @@ test('automatic nodes require explicit scope, stable identity and the baseline p
   assert.deepEqual(plain(W.scopedMilestones(rows, { ...options, allScopes: true, includeUnassigned: true }).map(row => row.id)), [1, 4, 5, 2]);
   assert.deepEqual(plain(W.scopedMilestones(rows, { projectId: 'beta', commercial: true, bizLine: '机电工程', window: options.window }).map(row => row.id)), [8]);
   assert.deepEqual(plain(W.scopedMilestones(rows, { projectId: 'beta', commercial: true, bizLine: '土建工程（东地块）', window: options.window })), []);
+});
+
+test('Hongfang windows use the baseline date and carry open milestones including approved extensions', () => {
+  const rows = [
+    [1, 'hf', '设计部', '2026-10-18', '2026-11-20'],
+    [2, 'hf', '设计部', '2026-10-19', '2026-12-01'],
+    [3, 'hf', '设计部', '2026-11-18', '2026-11-19'],
+    [4, 'hf', '设计部', '2026-11-19', '2026-10-20'],
+    [5, 'hf', '设计部', '2026-10-10', ''],
+    [6, 'hf', '工程部', '2026-10-20', ''],
+    [7, 'hf', '设计部', '', ''],
+    [8, 'other', '设计部', '2026-10-19', ''],
+    [9, 'hf', '', '2026-10-20', '']
+  ].map(([id, project_id, biz_line, plan_date, forecast_date]) => ({ id, project_id, biz_line, plan_date, forecast_date, is_key: false }));
+  const statuses = rows.map(row => ({ milestone_id: String(row.id), completed: row.id === 5,
+    effective_due: row.forecast_date || row.plan_date, extension_approved: row.id === 1 }));
+  const ids = list => Array.from(list, entry => entry.node.id);
+  const rolling = W.hongfangMilestones(rows, statuses, '设计部', W.windowFor('2026-10-19', 'month'));
+  assert.deepEqual(ids(rolling.due), [2, 3]);
+  assert.deepEqual(ids(rolling.carry), [1]);
+  assert.equal(rolling.missingDate, 1);
+  const week = W.windowFor('2026-10-19', 'week');
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '__unassigned__', week).due), [9]);
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '设计部', week).due), [2]);
+  assert.deepEqual(ids(W.hongfangMilestones(rows, statuses, '设计部', W.windowFor('2026-10-01', 'month')).due), [5, 1, 2]);
+  assert.equal(W.hongfangStateText(rolling.carry[0].status, '2026-10-20'), '延期已批准');
+  assert.equal(W.hongfangStateText(rolling.carry[0].status, '2026-11-21'), '延期后仍逾期');
 });
 
 test('prefill preserves submitted snapshots, draft text, rich text and manual rows without name rebinding', () => {
@@ -145,7 +189,7 @@ test('app baseline integration keeps empty report snapshots, stable node identit
   state.profile = { user_id: state.uid, role: 'pm', status: 'approved', discipline: '工程' };
   state.projects = [{ id: 'alpha', name: '匿名一期', display_group: '匿名组' }, { id: 'hidden', name: '匿名二期', display_group: '匿名组' }];
   state.pmProject = 'alpha'; state.pmLine = '综合'; state.pmPeriod = h.currentPeriod();
-  const week = context.PlanningWindows.windowFor(context.PlanningWindows.periodStart(state.pmPeriod), 'week');
+  const week = context.PlanningWindows.rollingReportWindow(context.PlanningWindows.periodStart(state.pmPeriod),[]);
   state.milestones = [{ id: 101, project_id: 'alpha', name: '本周已归属节点', plan_date: week.start, forecast_date: week.end, is_key: true, discipline: '工程' },
     { id: 102, project_id: 'alpha', name: '未分配节点', plan_date: week.start, is_key: true, line: '工程' },
     { id: 103, project_id: 'hidden', name: '其他项目节点', plan_date: week.start, is_key: true, discipline: '工程' }];
@@ -190,7 +234,10 @@ test('app current report week follows Shanghai Monday in a UTC browser at the Su
   vm.runInContext(await readFile(new URL('../web/planning-windows.js', import.meta.url), 'utf8'), context);
   const appSource = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
   const boundary = appSource.indexOf('  (async function boot() {');
-  vm.runInContext(appSource.slice(0, boundary) + '\nwindow.__period={currentPeriod,periodList,S};\n})();', context);
+  vm.runInContext(appSource.slice(0, boundary) + '\nwindow.__period={currentPeriod,periodList,periodOptionsHtml};\n})();', context);
   assert.equal(context.__period.currentPeriod(), '第44周（10.26–11.01）');
-  assert.ok(context.__period.periodList().includes('第44周（10.26–11.01）'));
+  const [current] = context.__period.periodList();
+  assert.equal(current.monday, '2026-10-26');
+  assert.equal(current.period, '第44周（10.26–11.01）');
+  assert.match(context.__period.periodOptionsHtml(), /^<option value="第44周（10\.26–11\.01）" selected>第44周（10\.26–11\.01）<\/option>/);
 });

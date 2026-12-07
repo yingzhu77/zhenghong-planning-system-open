@@ -236,6 +236,10 @@ test('unified baseline statistics combine allowed project types without merging 
     assert.equal((await admin.query("SELECT project_type FROM public.projects WHERE id='legacy-res'")).rows[0].project_type, null);
     const empty = await projectPlanStatistics(pool, ops, { display_group: '无基准商业组' });
     assert.equal(empty.totals.total, 0); assert.equal(empty.totals.completion_rate, null); assert.deepEqual(empty.rows, []);
+    assert.deepEqual(empty.options, result.options, 'empty scope keeps all authorized filter choices');
+    const oneProject = await projectPlanStatistics(pool, ops, { project_id: 'demo-res' });
+    assert.deepEqual(oneProject.options, result.options, 'residential and commercial choices stay available after selecting a project');
+    assert.deepEqual(oneProject.rows, result.rows.filter(row => row.project_id === 'demo-res'));
   });
 
   await t.test('mixed-group rows, project comparisons and totals share exact project IDs and original-date filters', async () => {
@@ -278,6 +282,9 @@ test('unified baseline statistics combine allowed project types without merging 
     assert.equal(result.source, 'all_baseline'); assert.equal(result.totals.total, 2); assert.equal(result.totals.project_count, 2);
     assert.deepEqual(new Set(result.rows.map(row => row.project_id)), new Set(['demo-res', 'demo-com']));
     assert.deepEqual(new Set(result.options.projects.map(project => project.id)), new Set(['demo-res', 'demo-com']));
+    const selected = await projectPlanStatistics(pool, { id: 'demo-pzo' }, { project_id: 'demo-res' });
+    assert.deepEqual(selected.options.disciplines, ['工程', '机电工程']);
+    assert.deepEqual(selected.options.levels, ['一级']);
     assert.deepEqual(new Set(result.projects.map(project => project.project_type)), new Set(['res', 'com']));
     await assert.rejects(projectPlanStatistics(pool, { id: 'demo-pzo' }, { project_id: 'hidden-com' }), error => error.status === 403);
     for (const id of ['demo-ops', 'demo-president']) assert.equal((await projectPlanStatistics(pool, { id }, { display_group: '混合展示组' })).totals.project_count, 3);

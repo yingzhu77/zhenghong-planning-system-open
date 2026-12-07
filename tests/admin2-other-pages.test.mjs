@@ -178,6 +178,7 @@ test('actual management core uses four read-only baseline columns for residentia
   h.S.milestones = [milestone(101, 'ordinary', '普通住宅工程关键基准', { discipline: '工程' }),
     milestone(102, 'ordinary', '普通住宅工程非关键基准', { discipline: '工程', is_key: false }),
     milestone(103, 'ordinary', '普通住宅设计关键基准', { discipline: '设计' }),
+    milestone(104, 'ordinary', '普通住宅窗口外工程基准', { discipline:'工程', plan_date:'2026-11-20' }),
     milestone(201, 'r1', '一期工程基准', { discipline: '工程' }), milestone(202, 'r2', '二期设计基准', { discipline: '设计' }), milestone(203, 'r3', '三期原基准'),
     milestone(301, 'com', '商业机电关键基准', { biz_line: '机电工程' }),
     milestone(302, 'com', '商业机电非关键基准', { biz_line: '机电工程', is_key: false }),
@@ -198,8 +199,8 @@ test('actual management core uses four read-only baseline columns for residentia
     assert.doesNotMatch(html, /旧手填反馈|原手填独立|原研判进度|当周节点进展|当周节点卡点|本周未提供节点反馈|<textarea|contenteditable/);
   }
   const ordinary = h.overviewNodeHtml(h.S.reports, 'ordinary', '工程', false);
-  reminder(ordinary); assert.match(ordinary, /普通住宅工程关键基准/);
-  assert.doesNotMatch(ordinary, /普通住宅工程非关键基准|普通住宅设计关键基准|一期工程基准|原住宅研判节点/);
+  reminder(ordinary); assert.match(ordinary, /普通住宅工程关键基准/); assert.match(ordinary, /普通住宅工程非关键基准/);
+  assert.doesNotMatch(ordinary, /普通住宅设计关键基准|普通住宅窗口外工程基准|一期工程基准|原住宅研判节点/);
   const group = h.overviewNodeHtml(h.S.reports, 'r1', null, false, scope.project_ids.slice());
   reminder(group);
   for (const [id, name] of [[201, '一期工程基准'], [202, '二期设计基准'], [203, '三期原基准']]) {

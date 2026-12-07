@@ -95,13 +95,13 @@
       + (!readOnly ? '<label class="report-attachment-select"><input type="checkbox" aria-label="将' + esc(name) + '选入本期填报" onchange="ReportAttachments.toggle(\'' + id + '\',this.checked)"'
         + (selected ? ' checked' : '') + (isUploading() ? ' disabled' : '') + '><span>' + (selected ? '已选入' : '选入本期') + '</span></label>' : '') + '</article>';
   }
-  function formHtml() {
+  function formHtml(sectionNumber = '五') {
     var list = ids(), found = metadataById(), selected = {}, available;
     list.forEach(function (id) { selected[id] = true; });
     available = library().filter(function (row) { return !selected[row.id]; });
     var issue = isUploading() ? '' : validationError();
-    return '<section class="card report-attachments" id="report-attachments"><div class="cardhd"><h3>五、附件资料</h3>'
-      + '<span class="hint">当前选入 ' + list.length + ' / 20 件 · ' + sizeText(selectedSize(list, found)) + ' / 40 MiB</span></div>'
+    return '<section class="card plan-form-section report-attachments" id="report-attachments"><div class="cardhd plan-section-head"><h3>' + esc(sectionNumber) + '、附件资料</h3>'
+      + '<span class="plan-section-note">当前选入 ' + list.length + ' / 20 件 · ' + sizeText(selectedSize(list, found)) + ' / 40 MiB</span></div>'
       + '<p class="muted">支持图片（JPG、PNG、GIF、WebP）、PDF、Word、Excel；单件不超过 8 MiB。附件随本期填报提交，上传后仍需提交报告；移除选入不会删除已经提交的历史附件。</p>'
       + (editable() ? '<label class="btn ghost report-attachment-upload' + (isUploading() ? ' is-disabled' : '') + '"><input type="file" id="report-attachment-upload" multiple accept="' + ACCEPT + '" onchange="ReportAttachments.upload(this)"'
         + (isUploading() ? ' disabled' : '') + '><span>' + (isUploading() ? '附件处理中…' : '选择文件上传') + '</span></label>' : '')
@@ -144,6 +144,45 @@
     return '';
   }
   function current(op) { return operation === op && stateRef === op.state && S.uid === op.uid && S.session === op.session && scopeKey(S) === op.key; }
+  async function sendFile(scope, file, fetcher, signal) {
+    var query='project_id='+encodeURIComponent(scope.project)+'&period='+encodeURIComponent(scope.period)
+      +'&line='+encodeURIComponent(scope.line)+'&filename='+encodeURIComponent(file.name)
+      +(scope.reportScopeId?'&report_scope_id='+encodeURIComponent(scope.reportScopeId):'');
+    var response=await fetcher('/api/report-attachments/upload?'+query,{method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':file.type || 'application/octet-stream'},body:file,signal:signal});
+    var result=await response.json();
+    if(!response.ok || result.error){
+      var error=new Error(result.error?.message || '上传失败（HTTP '+response.status+'）');
+      error.quotaFull=result.error?.code==='draft_storage_limit';
+      error.stopUpload=response.status===401 || response.status===403 || error.quotaFull;
+      throw error;
+    }
+    var row=result.data;
+    if(!row || !UUID.test(row.id || '') || row.owner_id!==scope.uid || row.project_id!==scope.project
+      || row.period!==scope.period || (row.line || '综合')!==scope.line || (row.report_scope_id || '')!==(scope.reportScopeId || '')
+      || row.size!==file.size || !row.name || !row.mime)throw new Error('服务器返回的附件资料不完整，请刷新附件列表核对；已接收文件仍在服务器保留。');
+    return row;
+  }
+  function amendmentScope(report) {
+    if(!S || !cfg || S.uid!==report.author_id || S.pmProject!==report.project_id || S.pmLine!==report.line
+      || (S.pmScopeId || '')!==(report.report_scope_id || '') || !S.session || S.profile?.status!=='approved' || S.profile?.role!=='pm')
+      throw new Error('填报范围已变化，请重新打开周报。');
+    return {uid:S.uid,project:report.project_id,period:report.period,line:report.line,reportScopeId:report.report_scope_id || ''};
+  }
+  function amendmentFiles(report) {
+    var scope=amendmentScope(report);
+    return metadata().filter(row=>row.owner_id===scope.uid && row.project_id===scope.project && row.period===scope.period
+      && row.line===scope.line && (row.report_scope_id || '')===scope.reportScopeId);
+  }
+  async function uploadForAmendment(report,file,signal) {
+    var issue=fileError(file);
+    if(issue)throw new Error(issue);
+    var scope=amendmentScope(report),session=S.session,initial=scopeKey(S);
+    var row=await sendFile(scope,file,cfg.fetch || global.fetch,signal);
+    if(signal?.aborted || session!==S.session || scopeKey(S)!==initial)throw new Error('填报范围已变化，请重新打开周报。');
+    S.reportAttachments=metadata().filter(existing=>existing.id!==row.id).concat(row);
+    return row;
+  }
   async function upload(input) {
     if (!editable() || isUploading()) return;
     var files = Array.prototype.slice.call(input && input.files || []);
@@ -171,23 +210,8 @@
         if (!current(op)) break;
         var file = valid[i]; op.position = i + 1; op.name = file.name; repaint();
         try {
-          var endpoint = '/api/report-attachments/upload?project_id=' + encodeURIComponent(op.project) + '&period=' + encodeURIComponent(op.period)
-            + '&line=' + encodeURIComponent(op.line) + '&filename=' + encodeURIComponent(file.name)+(op.reportScopeId?'&report_scope_id='+encodeURIComponent(op.reportScopeId):'');
-          var response = await (active.fetch || global.fetch)(endpoint, {method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type || 'application/octet-stream'},body:file});
-          var result = await response.json();
+          var row = await sendFile(op,file,active.fetch || global.fetch);
           if (!current(op)) break;
-          if (!response.ok || result.error) {
-            var failure = new Error(result.error && result.error.message || '上传失败（HTTP ' + response.status + '）');
-            var full = result.error && result.error.code === 'draft_storage_limit';
-            if (full) {
-              storageLimit = true;
-              failure.message += '；请先展开已上传但未选入的文件，删除不再需要的未提交文件后重试。如本页没有可删除文件，可切换之前上传的项目／周期清理。';
-            }
-            failure.stopUpload = response.status === 401 || response.status === 403 || full;
-            throw failure;
-          }
-          var row = result.data;
-          if (!row || !UUID.test(row.id || '') || !ownScope(row) || row.size !== file.size || !row.name || !row.mime) throw new Error('服务器返回的附件资料不完整，请刷新附件列表核对；已接收文件仍在服务器保留。');
           if (active.flush) active.flush();
           S.reportAttachments = metadata().filter(function (existing) { return existing.id !== row.id; }).concat([row]);
           if (ids().indexOf(row.id) < 0) S.attachmentIds = ids().concat([row.id]);
@@ -195,6 +219,7 @@
           remember();
         } catch (error) {
           if (!current(op)) break;
+          if(error?.quotaFull){storageLimit=true;error.message+='；请先展开已上传但未选入的文件，删除不再需要的未提交文件后重试。如本页没有可删除文件，可切换之前上传的项目／周期清理。';}
           notices.push({name:file.name,message:error && error.message || '无法连接服务器，请检查网络后重试。',error:true});
           if (error && error.stopUpload) break;
         }
@@ -294,5 +319,6 @@
     previewElement.querySelector('[data-close-attachment-preview]').focus();
   }
   global.ReportAttachments = {configure:configure,prepare:prepare,capture:capture,ids:ids,validationError:validationError,
+    amendmentFiles:amendmentFiles,uploadForAmendment:uploadForAmendment,
     isUploading:isUploading,formHtml:formHtml,snapshotHtml:snapshotHtml,toggle:toggle,upload:upload,discard:discard,discardInaccessible:discardInaccessible,preview:preview,closePreview:closePreview};
 })(window);

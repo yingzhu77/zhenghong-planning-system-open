@@ -59,3 +59,36 @@ test('library UI keeps all project categories available after filtering while al
  selected='p2';html=api.html('p2');
  assert.doesNotMatch(html,/既有自定义分类|<option value="会议资料">会议资料<\/option>/,'category options from the previous project must not appear while a new project loads');
 });
+
+test('library filters keep the latest result when responses arrive out of order', async () => {
+ const sandbox = {document:{getElementById:()=>null}};
+ sandbox.window = sandbox;
+ vm.runInNewContext(await readFile(new URL('../web/project-library.js',import.meta.url),'utf8'), sandbox);
+ const pending = [];
+ const api = sandbox.ProjectLibrary;
+ api.configure({
+  S:{uid:'anonymous',session:{}}, esc:String, projectId:()=>'p1', render(){},
+  request(url, body) {
+   const response = Promise.withResolvers();
+   pending.push({body, response});
+   return response.promise;
+  }
+ });
+ api.html('p1');
+ await Promise.resolve();
+ api.edit('category', '图纸');
+ const drawings = api.reload();
+ api.edit('category', '会议资料');
+ const meetings = api.reload();
+ assert.deepEqual(pending.map(request=>request.body.category), ['', '图纸', '会议资料']);
+ const file = {id:'one',title:'会议纪要',name:'示例.pdf',category:'会议资料',size:10,version:1};
+ pending[2].response.resolve({data:{items:[file],categories:['图纸','会议资料']}});
+ await meetings;
+ pending[1].response.resolve({data:{items:[{...file,title:'过期图纸'}]}});
+ await drawings;
+ pending[0].response.reject(new Error('过期错误'));
+ await new Promise(resolve=>setImmediate(resolve));
+ const html = api.html('p1');
+ assert.match(html,/会议纪要/);
+ assert.doesNotMatch(html,/过期图纸|过期错误|正在读取共享资料/);
+});

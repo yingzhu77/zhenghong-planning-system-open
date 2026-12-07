@@ -8,6 +8,117 @@ import { makeAdminPlanWorkbook as workbook, adminPlanSheet as sheet, adminPlanRo
 
 const options = { name: '匿名月计划.xlsx', month: '2026-11' };
 
+test('单月预览与双月预览按相同的简写月份标题取事项，不按截止日期跨区块导入', async () => {
+  const bytes = workbook([{ name: '工程', xml: sheet([
+    title(1, '2026年10月'), headers(2),
+    row(3, [inline('C3', '十月事项'), inline('E3', '2026-11-25')]),
+    row(5, [inline('A5', '11月')]), headers(6),
+    row(7, [inline('C7', '十一月工程事项'), inline('E7', '2026-12-05')]),
+    row(9, [inline('A9', '2026年12月份')]), headers(10),
+    row(11, [inline('C11', '十二月事项'), inline('E11', '2026-11-30')])
+  ]) }]);
+  const single = await parseAdminPlanImport(bytes, options);
+  const { batches: [november, december] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(single.rows.map(({name,due}) => [name,due]), [['十一月工程事项','2026-12-05']]);
+  assert.deepEqual(single.rows.map(item => item.source), [{sheet:'工程',row:7,cell:'C7'}]);
+  assert.deepEqual(single.sheets[0].month_blocks, november.sheets[0].month_blocks);
+  assert.deepEqual(november.rows.map(item => item.source), single.rows.map(item => item.source));
+  assert.deepEqual(december.rows.map(item => item.name), ['十二月事项']);
+});
+
+test('同表有月计划时优先读取月计划，只有一个周区块可供所选月核对', async () => {
+  const block = (at, caption, item) => [row(at, [inline('A'+at, caption)]), headers(at+1),
+    row(at+2, [inline('C'+(at+2), item), inline('E'+(at+2), '2026-12-05')])];
+  const week = block(1, '26年11月份第四周工作计划——工程', '十一月工程周事项');
+  const bytes = workbook([
+    {name:'工程',xml:sheet([...week,...block(7,'26年12月份工作计划——工程','十二月工程事项')])},
+    {name:'设计',xml:sheet([...block(1,'26年11月计划','十一月设计月事项'),...block(7,'26年11月第4周计划','设计周事项')])},
+    {name:'成本',xml:sheet([...block(1,'26年11月第一周计划','成本第一周事项'),...block(7,'26年11月第四周计划','成本第四周事项')])}
+  ]);
+  const single = await parseAdminPlanImport(bytes, options);
+  assert.deepEqual(single.rows.map(item=>item.name), ['十一月工程周事项','十一月设计月事项']);
+  assert.deepEqual(single.warnings.map(w=>[w.code,w.source.sheet]), [
+    ['weekly_section_used','工程'],['weekly_sections_skipped','设计'],['weekly_sections_skipped','成本']
+  ]);
+  const {batches:[november,december]} = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(november.rows.map(item=>item.name), single.rows.map(item=>item.name));
+  assert.deepEqual(december.rows.map(item=>item.name), ['十二月工程事项']);
+});
+
+test('可见重复表头的序号及反馈列吻合时借用此前隐藏表头，不读取隐藏事项', async () => {
+  const oldHead = row(2, [inline('A2','事项'), inline('B2','序号'), inline('C2','事项'), inline('D2','完成标准'),
+    inline('E2','计划完成时间'), inline('F2','主责人'), inline('G2','完成情况')], ' hidden="1"');
+  const head = (at, completionColumn) => row(at, [inline('A'+at,'事项'), inline('B'+at,'序号'), inline(completionColumn+at,'完成情况')]);
+  const content = [title(1,'2026年10月'),oldHead,row(3,[inline('C3','隐藏历史事项')], ' hidden="1"'),
+    title(5),head(6,'G'),row(7,[inline('A7','专项计划'),number('B7',1),inline('C7','设计交付事项'),
+      inline('D7','图纸确认'),inline('E7','2026-11-28'),inline('F7','原表责任人'),inline('G7','已完成')])];
+  const bytes = workbook([{name:'设计',xml:sheet(content)}]);
+  const {batches:[november]} = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(november.rows.map(({name,mod,due,progress,reporter_hint})=>[name,mod,due,progress,reporter_hint]),
+    [['设计交付事项','专项计划','2026-11-28','已完成','原表责任人']]);
+  assert.equal(november.rows[0].source_refs.name_cells[0], 's0!C7');
+  assert.ok(november.warnings.some(w=>w.code==='headers_inherited'));
+  const changed = workbook([{name:'设计',xml:sheet(content.map((r,i)=>i===4?head(6,'H'):r))}]);
+  const mismatched = await parseAdminPlanImport(changed, options);
+  assert.equal(mismatched.rows.length, 0);
+  assert.ok(mismatched.warnings.some(w=>w.code==='headers_not_found'));
+});
+
+test('借用上月表头补齐空白列时，本月已改作他用的列不进入完成反馈和计划字段', async () => {
+  const bytes = workbook([{ name: '工程', xml: sheet([
+    title(1, '2026年10月'),
+    row(2, [inline('A2','事项'), inline('B2','序号'), inline('C2','事项'), inline('D2','完成标准'),
+      inline('E2','计划完成时间'), inline('F2','主责人'), inline('G2','完成情况')]),
+    title(5),
+    row(6, [inline('A6','事项'), inline('B6','序号'), inline('D6','联系人'), inline('F6','主责人'), inline('G6','需协调配合')]),
+    row(7, [inline('A7','工程'), number('B7',1), inline('C7','设计交底'), inline('D7','示例联系人'),
+      inline('E7','2026-11-28'), inline('F7','示例负责人'), inline('G7','需设计专业配合')])
+  ]) }]);
+  const direct = await parseAdminPlanImport(bytes, {...options, evidence:true});
+  const { batches: [current] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(current.rows, direct.rows);
+  assert.equal(current.rows.length, 1);
+  const [item] = current.rows;
+  assert.equal(item.name, '设计交底');
+  assert.equal(item.due, '2026-11-28');
+  assert.equal(item.standard, '');
+  assert.equal(item.progress, '');
+  assert.deepEqual(item.source_refs.standard_cells, []);
+  assert.deepEqual(item.source_refs.progress_cells, []);
+});
+
+test('先前合并的事项列改作协调列后，既不取作任务名或模块，也不再用来补造空行', async () => {
+  const old = [title(1, '2026年10月'), row(2, [inline('A2','序号'), inline('B2','事项'),
+    inline('D2','完成标准'), inline('E2','计划完成时间'), inline('F2','主责人')]), title(5)];
+  const header = (first, second) => row(6, [inline('A6','序号'), inline('B6',first), inline('C6',second), inline('F6','主责人')]);
+  const bytes = workbook([
+    { name:'工程', xml:sheet([...old,header('事项','协调单位'),
+      row(7,[number('A7',1),inline('B7','现场交底'),inline('C7','示例单位'),inline('E7','2026-11-26')])],['B2:C2']) },
+    { name:'设计', xml:sheet([...old,header('需协调配合','事项'),
+      row(7,[number('A7',1),inline('B7','联系工程'),inline('C7','设计会审'),inline('D7','初稿')]),
+      row(8,[number('A8',2),inline('B8','需其他专业配合'),inline('D8','交付要求')])],['B2:C2']) }
+  ]);
+  const direct = await parseAdminPlanImport(bytes, {...options, evidence:true});
+  const { batches:[current] } = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.deepEqual(current.rows, direct.rows);
+  assert.deepEqual(current.rows.map(item => [item.name, item.mod, item.source_refs.name_cells]), [
+    ['现场交底','工程',['s0!B7']], ['设计会审','设计',['s1!C7']]
+  ]);
+});
+
+test('只有内嵌图片的工作表在双月预览单列，混有文字的未标月数据继续待核对', async () => {
+  const image = '<c r="A1" t="str"><f>_xlfn.DISPIMG("ID_fixture",1)</f><v>=DISPIMG("ID_fixture",1)</v></c>';
+  const bytes = workbook([
+    {name:'工程',xml:simple()},
+    {name:'节点图',xml:sheet([row(1,[image])])},
+    {name:'未标月事项',xml:sheet([row(1,[image,inline('B1','待核对工作事项')])])}
+  ]);
+  const result = await parseAdminPlanWorkbookBundle(bytes, options);
+  assert.equal(result.batches[0].rows.length, 1);
+  assert.equal(result.batches[0].sheets.find(s=>s.name==='节点图').reason, 'image_only');
+  assert.deepEqual(result.unassigned_regions.map(region=>region.sheet), ['未标月事项']);
+});
+
 test('管理员Excel独立支持300MiB，忽略未使用图片的展开体积但保留原附件及XML安全边界', async () => {
   assert.equal(ADMIN_PLAN_IMPORT_LIMITS.fileBytes, 300 * 1024 * 1024);
   assert.equal(MAX_ATTACHMENT_BYTES, 8 * 1024 * 1024);
@@ -66,6 +177,28 @@ test('completion header synonyms use only physical merged anchors and blank sour
  }
  const noMonth=workbook([{name:'工程',xml:sheet([headers(1),row(2,[inline('C2','没有正文月份的任务'),inline('E2','2026-11-25')])])}]);
  const bundle=await parseAdminPlanWorkbookBundle(noMonth,{...options,name:'明确11月文件名.xlsx'});assert.ok(bundle.batches.every(batch=>batch.rows.length===0));assert.equal(bundle.unassigned_regions.length,1);assert.equal(bundle.unassigned_regions[0].month,null);
+});
+
+test('monthly results include explicitly labeled unfinished-work explanations even when the main result is blank',async()=>{
+ const bytes=workbook([{name:'成本',xml:sheet([
+  title(1),row(2,[inline('B2','序号'),inline('C2','事项'),inline('E2','计划完成时间'),inline('G2','实际完成情况'),
+    inline('H2','实际完成时间'),inline('I2','未完成事项说明\n原因及措施'),inline('J2','需协调配合')]),
+  row(3,[number('B3',1),inline('C3','仅填写原因的事项'),inline('E3','2026-11-30'),inline('I3','待复核清单'),inline('J3','其他协调原文')]),
+  row(4,[number('B4',2),inline('C4','同时填写完成情况与原因'),inline('E4','2026-11-29'),inline('G4','已完成第一部分'),
+    inline('H4','2026-11-28'),inline('I4','余项待补资料')]),
+ ])}]);
+ const direct=await parseAdminPlanImport(bytes,{...options,evidence:true});
+ const {batches:[november]}=await parseAdminPlanWorkbookBundle(bytes,options);
+ assert.deepEqual(november.rows,direct.rows);
+ assert.deepEqual(direct.rows.map(item=>item.progress),[
+  '未完成事项说明原因及措施：待复核清单',
+  '已完成第一部分\n未完成事项说明原因及措施：余项待补资料',
+ ]);
+ assert.deepEqual(direct.rows.map(item=>[item.due,item.actual_due,item.source_refs.progress_cells]),[
+  ['2026-11-30','',['s0!I3']],
+  ['2026-11-29','2026-11-28',['s0!G4','s0!I4']],
+ ]);
+ assert.equal(direct.rows[1].progress_doc.ops.map(op=>op.insert).join(''),direct.rows[1].progress);
 });
 
 test('adjacent month bundle crosses the year using explicit body month, while cached/error result cells are never evaluated or invented',async()=>{

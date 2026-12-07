@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8')
-  .replace('window.App = App;', 'window.App = App; window.audit = { S, maxDelay, suggestSpeed, statusOf, itemOverdue, itemState, viewDual, viewBoard, viewPres, viewPresCom, viewMyProjects, viewPMForm, viewMaster, viewMembers, viewPMCenter, viewPMHistory, reporterNodeSectionHtml, reportHistoryHtml, briefRowsHtml, buildNodeRows, buildEditRows, buildBizRows, currentPeriod, configureReporter, preparePM, loadPageData, reportAttachmentScope, planningAIContext, BIZ_LINES, businessLinesForProject, myBizLines, canReportBizLine, lineStat, overviewFilterHtml, draftKey }; renderShell = function () {};')
+  .replace('window.App = App;', 'window.App = App; window.audit = { S, maxDelay, suggestSpeed, statusOf, itemOverdue, itemState, viewDual, viewBoard, viewPres, viewPresCom, viewMyProjects, viewPMForm, viewMaster, viewMembers, viewReporterForm, viewPMHistory, reporterNodeSectionHtml, reportHistoryHtml, briefRowsHtml, buildNodeRows, buildEditRows, buildBizRows, currentPeriod, configureReporter, preparePM, loadPageData, reportAttachmentScope, planningAIContext, BIZ_LINES, businessLinesForProject, myBizLines, canReportBizLine, lineStat, overviewFilterHtml, draftKey }; renderShell = function () {};')
   .replace(/\(async function boot\(\) \{[\s\S]*?\}\)\(\);/, '');
 
 function fixture(richText = false, modules = false) {
@@ -177,7 +177,7 @@ test('workbench original-report action carries its actual module and revoked mod
   assert.match(workbench, /App.fillProject\(&quot;p1&quot;,&quot;第42周&quot;,&quot;机电工程&quot;\)/);
   assert.doesNotMatch(workbench, /机电原事项/, 'monthly plan items are maintained in the reporting form rather than repeated in the node workbench');
   assert.match(f.viewMyProjects(), /全部商业模块（测试）/);
-  assert.match(f.viewPMCenter(), /全部商业模块（测试）/);
+  assert.match(f.viewReporterForm(), /测试账号 · 可切换商业模块/);
   assert.match(f.viewPMHistory(), /机电工程/);
   f.setHandler(op => ({data: op.table === 'projects' ? f.S.projects : op.table === 'reports' ? [report] : []}));
   await f.App.fillProject('p1', '第42周', '机电工程');
@@ -210,9 +210,9 @@ test('design department is available only in its commercial project and does not
 
 test('management department options and overview cards are scoped without moving the three original design reports',()=>{
   const f=fixture();f.S.profile.role='ops';f.S.projects=[{id:'hf',name:'匿名新部门项目',project_type:'com'},{id:'p1',name:'匿名其他商业',project_type:'com'}];f.S.members=[{user_id:'hf-owner',role:'pm',status:'approved',name:'匿名新项目提报人',biz_line:'建筑结构设计',project_id:'hf'},{user_id:'other-owner',role:'pm',status:'approved',name:'匿名其他项目提报人',biz_line:'机电设计',project_id:'p1'}];
-  const html=f.viewMembers(),memberRows=html.match(/<tr>[\s\S]*?<\/tr>/g);assert.match(memberRows.find(row=>row.includes('匿名新项目提报人')),/<option value="设计部"/);assert.doesNotMatch(memberRows.find(row=>row.includes('匿名其他项目提报人')),/<option value="设计部"/);
+  const html=f.viewMembers(),memberRows=html.match(/<tr data-directory-member="[^"]+">[\s\S]*?<\/tr>/g);assert.match(memberRows.find(row=>row.includes('匿名新项目提报人')),/<option value="设计部"/);assert.doesNotMatch(memberRows.find(row=>row.includes('匿名其他项目提报人')),/<option value="设计部"/);
   f.S.reports=['建筑结构设计','机电设计','精装设计'].map((line,index)=>({id:index+1,project_id:'hf',author_id:'old-'+index,author_name:'匿名原提报人',period:f.currentPeriod(),line,biz:{items:[{name:'原'+line+'事项'}]}}));const before=JSON.stringify(f.S.reports),overview=f.viewPresCom();
-  assert.equal((overview.match(/data-module="设计部"/g)||[]).length,1);assert.match(overview,/商业 · 13 个专业模块/);assert.match(overview,/商业 · 12 个专业模块/);for(const line of ['建筑结构设计','机电设计','精装设计'])assert.match(overview,new RegExp('data-module="'+line+'"[\\s\\S]*?原'+line+'事项'));assert.equal(JSON.stringify(f.S.reports),before);
+  assert.equal((overview.match(/data-module="设计部"/g)||[]).length,1);assert.match(overview,/商业 · 13 个专业模块/);assert.doesNotMatch(overview,/商业 · 12 个专业模块/);f.S.overviewUI.project='p1';const other=f.viewPresCom();assert.match(other,/商业 · 12 个专业模块/);assert.doesNotMatch(other,/data-module="设计部"|原建筑结构设计事项/);for(const line of ['建筑结构设计','机电设计','精装设计'])assert.match(overview,new RegExp('data-module="'+line+'"[\\s\\S]*?原'+line+'事项'));assert.equal(JSON.stringify(f.S.reports),before);
 });
 
 test('a project-specific extra profession supplements the primary one without granting it to peers or another commercial project',()=>{
@@ -568,8 +568,8 @@ test('saving an earlier project keeps a newly selected project and only clears t
   let release;const removed=[];f.storage.removeItem=key=>removed.push(key);
   f.setHandler(operation=>operation.operation==='upsert'?new Promise(resolve=>{release=()=>resolve({data:[operation.values]});}):{data:[]});
   const pending=f.App.submitReport();await new Promise(resolve=>setImmediate(resolve));
-  f.S.pmProject='p2';f.S.view='center';release();await pending;
-  assert.equal(f.S.pmProject,'p2');assert.equal(f.S.view,'center');assert.equal(removed.length,1);assert.match(removed[0],/_p1_/);
+  f.S.pmProject='p2';f.S.view='mline';release();await pending;
+  assert.equal(f.S.pmProject,'p2');assert.equal(f.S.view,'mline');assert.equal(removed.length,1);assert.match(removed[0],/_p1_/);
 });
 
 

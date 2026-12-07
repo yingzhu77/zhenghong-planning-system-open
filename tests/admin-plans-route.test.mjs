@@ -50,6 +50,55 @@ async function fixture(t) {
   return { db, admin, origin, call, cookies, plansSnapshot, bytes, declaredOversize };
 }
 
+test('Excel 导入诊断可追查预览行、落库去向、重复确认与撤回，未关联行不会部分保存',async t=>{
+  const f=await fixture(t), project='demo-res',month='2026-11';
+  const route='/api/admin-plans/import?project_id='+project+'&month='+month;
+  const history='/api/admin-plans/import-diagnostics',options={method:'GET'};
+  const uploaded=await f.call(route+'&include_next=1',{raw:f.bytes,extraHeaders:{'x-import-name':encodeURIComponent('匿名诊断.xlsx')}});
+  assert.equal(uploaded.status,200);
+  const {diagnostic_id:id,batches}=uploaded.body.data;
+  const get=()=>f.call(history+'?id='+id,options);
+  const before=(await get()).body.data;
+  assert.equal(before.file_name,'匿名诊断.xlsx');
+  assert.match(before.file_sha256,/^[a-f0-9]{64}$/);
+  assert.equal(before.saved_at,null);
+  const [{import_source_id:source_id,name,mod,due}]=batches[0].rows;
+  const row=before.preview.batches[0].rows[0];
+  assert.equal(row.id,source_id);
+  assert.equal(row.cell,'C3');
+  assert.equal(row.match,'matched');
+  assert.equal(row.content_hash,undefined);
+  assert.equal(JSON.stringify(before.preview).includes(name),false);
+  const group={project_id:project,line:'工程',owner_id:'demo-pm-res',month};
+  const item={source_id,name,mod,due};
+  const data={diagnostic_id:id,operation_id:randomUUID(),
+    plans:[{...group,expected_plan_id:null,items:[item]}],
+    summaries:[{...group,expected_summary_id:null,items:[{...item,progress:'已完成'}]}]};
+  const altered=structuredClone(data);
+  altered.plans[0].items.push({...item,source_id:'unknown-source'});
+  assert.equal((await f.call('/api/admin-plans/save',{data:altered})).status,409);
+  assert.equal((await get()).body.data.saved_at,null);
+  const first=await f.call('/api/admin-plans/save',{data});
+  assert.equal(first.status,200,JSON.stringify(first.body.error));
+  assert.equal((await f.call('/api/admin-plans/save',{data})).body.data.replayed,true);
+  const after=(await get()).body.data;
+  assert.equal(after.operation_id,data.operation_id);
+  assert.deepEqual([after.destinations[source_id].plan,after.destinations[source_id].summary,after.destinations[source_id].edited],
+    [first.body.data.plans[0].id,first.body.data.summaries[0].id,true]);
+  const found=await f.call(history+'?project_id='+project+'&month=2026-12',options);
+  assert.equal(found.body.data.records[0].id,id);
+  assert.equal((await f.call(history+'?id='+id,{...options,role:'pm-res'})).status,403);
+  assert.equal((await f.call(history+'?id='+id,{...options,role:'anonymous'})).status,401);
+  assert.equal((await f.call('/api/admin-plans/withdraw-batch',{data:{actor_id:'demo-ops',operation_id:data.operation_id}})).status,200);
+  assert.ok((await get()).body.data.withdrawn_at);
+  const failed=await f.call(route,{raw:Buffer.from('bad xlsx')});
+  assert.equal(failed.status,400);
+  const failedId=/诊断号 ([a-f0-9-]{36})/.exec(failed.body.error.message)[1];
+  const failure=(await f.call(history+'?id='+failedId,options)).body.data;
+  assert.ok(failure.failure_code);
+  assert.equal(failure.saved_at,null);
+});
+
 test('保存批次HTTP入口限制管理员和同源请求，撤回整批且拒绝旧保存重放',async t=>{
  const f=await fixture(t),operation_id=randomUUID(),body={operation_id,plans:[{project_id:'demo-com',line:'土建工程（东地块）',owner_id:'demo-pm-com',month:'2026-11',expected_plan_id:null,items:[{source_id:'route-source',mod:'主体',name:'匿名批次事项',due:''}]}]};
  const saved=await f.call('/api/admin-plans/save',{data:body});assert.equal(saved.status,200);

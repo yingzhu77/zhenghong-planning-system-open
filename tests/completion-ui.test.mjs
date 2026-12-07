@@ -54,6 +54,29 @@ test('an approved extension changes the execution date without closing the sourc
   assert.doesNotMatch(h.api.overlayHtml(), /CompletionReview.review\('reopen'\)/);
 });
 
+test('每次绘制按最新审核版本和承办人取状态，绘制结束后立即反映记录变化', async () => {
+  const h = harness({ request: async () => ({ data: [
+    row({ revision: 3, status: 'approved' }),
+    row({ id: 'other-extension', owner_id: 'other', request_type: 'extension', effective_due: '2026-10-30' })
+  ] }) });
+  h.S.completions = [row({ revision: 2, status: 'reopened' })];
+  await h.api.loadInitiated(true);
+  h.api.withSourceIndex(() => {
+    assert.equal(h.api.approved(key), true);
+    assert.equal(h.api.approved(key, 'other'), false);
+    assert.equal(h.api.effectiveDue(key, '', 'other'), '2026-10-30');
+    assert.equal(h.api.effectiveDue(key, '2026-10-25'), '2026-10-25');
+  });
+  h.api.invalidateInitiated();
+  assert.throws(() => h.api.withSourceIndex(() => {
+    assert.equal(h.api.approved(key), false);
+    throw new Error('render interrupted');
+  }), /render interrupted/);
+  h.S.completions[0] = row({ revision: 4, status: 'approved' });
+  assert.equal(h.api.approved(key), true);
+  assert.equal(h.api.withSourceIndex(() => h.api.effectiveDue(key, '', 'other')), '');
+});
+
 test('extension requests validate later dates, preserve failure input and never reuse the completion revision', async () => {
   const h = harness(); await h.api.open(key);
   h.elements.completion_request_type = { value: 'extension' };
@@ -78,6 +101,15 @@ test('queue records sharing source and owner open the selected extension or comp
   await h.api.openKey(tokens[0]); assert.match(h.api.overlayHtml(), /实际完成日期：2026-10-20/); assert.match(h.api.overlayHtml(), /重新打开事项/);
 });
 
+test('审核详情显示管理员确认时的月度汇总原版本和行号', async () => {
+  const h=harness();h.S.profile.role='ops';h.S.completionQuery={project_id:'',status:''};
+  h.S.completions=[row({status:'approved',source_snapshot:{...preview,plan_month:'2026-11-01',line:'工程',
+    monthly_summary_review:{summary_version:2,item_number:3}}})];
+  const token=/CompletionReview.openKey\((\d+)\)/.exec(h.api.renderQueue({scope:'all'}))[1];
+  await h.api.openKey(Number(token));
+  assert.match(h.api.overlayHtml(),/销项依据：2026-11 月度完成汇总 · 工程 · 第3项 · 原表版本 2/);
+});
+
 test('PM request previews the authorized source and submits actual date, explanation and exact source version', async () => {
   const h = harness();
   await h.api.open(key);
@@ -92,6 +124,49 @@ test('PM request previews the authorized source and submits actual date, explana
   assert.equal(h.calls[1].body.owner_id, undefined);
   assert.equal(h.loads, 1);
   assert.match(h.api.overlayHtml(), /申请待审核，事项继续滚动/);
+});
+
+test('assigned coordination follows the exact submitted evidence into administrator review across reporting weeks', async () => {
+  const h = harness();
+  const coordinationKey = 'coord:p1:55:coord:original';
+  const entry = { source_key:coordinationKey, owner_id:'owner', status:'completed', progress:'原周报完成说明' };
+  const report = { id:42, author_id:'coordinator', submitted_at:'2026-12-07T02:00:00Z', biz:{followups:[entry]},
+    progress_recognition:[{ source_key:coordinationKey, owner_id:'owner', status:'awaiting_date', coordination_review_candidate:true }] };
+  const html = h.api.actionHtml(coordinationKey, {report});
+  assert.doesNotMatch(html, /保存并销项/);
+  assert.match(html, /提交管理员审核/);
+  assert.equal(h.api.coordinationFeedbackAction(coordinationKey, {...report,submitted_at:null}, entry), '');
+  assert.equal(h.api.coordinationFeedbackAction(coordinationKey, {...report,biz:{followups:[entry,entry]}}, entry), '');
+  assert.equal(h.api.coordinationFeedbackAction(coordinationKey, {...report,biz:{followups:[{...entry,status:'in_progress'}]},
+    progress_recognition:[{...report.progress_recognition[0],status:'incomplete',coordination_review_candidate:false}]}, entry), '');
+  assert.match(h.api.coordinationFeedbackAction(coordinationKey, {...report,biz:{followups:[{...entry,status:'open'}]}}, {...entry,status:'open'}),
+    /提交管理员审核/, 'clear formal completion can require review even with an old open status');
+  assert.equal(h.api.coordinationFeedbackAction(coordinationKey, report, {...entry,owner_id:'other'}), '');
+  const independentKey = 'coord:p1:81e36880-3e1b-4f0f-a487-25f1e91e81e7';
+  const independentEntry = {...entry,source_key:independentKey,source_period:'2026-12-07'};
+  assert.match(h.api.coordinationFeedbackAction(independentKey,
+    {...report,period:'2026-12-07',biz:{followups:[independentEntry]},
+      progress_recognition:[{...report.progress_recognition[0],source_key:independentKey}]}, independentEntry), /提交管理员审核/);
+  for (const source of [key, 'coord:p1:55:handover:moved', 'leader:p1:schedule'])
+    assert.equal(h.api.coordinationFeedbackAction(source, {...report,biz:{followups:[{...entry,source_key:source}]},
+      progress_recognition:[{...report.progress_recognition[0],source_key:source}]}), '');
+  await h.api.openKey(Number(/openKey\((\d+)\)/.exec(html)[1]));
+  const dialog = h.api.overlayHtml();
+  assert.match(dialog, /原周报完成说明/);
+  assert.match(dialog, /id="completion_date"[^>]+value=""/);
+  assert.doesNotMatch(dialog, /id="completion_request_type"/);
+  await h.api.request();
+  assert.equal(h.calls.length, 1, 'must confirm an actual date');
+  h.elements.completion_date = {value:'2026-12-06'};
+  await h.api.request();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].url, '/api/completions/request');
+  assert.equal(h.calls[1].body.source_key, coordinationKey);
+  assert.equal(h.calls[1].body.feedback_report_id, '42');
+  assert.equal(h.calls[1].body.completion_note, entry.progress);
+  assert.match(h.messages.at(-1)[0], /已提交管理员审核/);
+  h.S.completions = [row({ source_key:coordinationKey })];
+  assert.match(h.api.coordinationFeedbackAction(coordinationKey, report, entry), /查看申请/);
 });
 
 test('date and explanation validation reject invalid dates and empty completion claims', async () => {
@@ -250,6 +325,38 @@ test('status and project filters query the server instead of filtering only the 
   await h.api.filter('project_id', 'p2');
   assert.deepEqual(queries[1], { project_id: 'p2', status: 'approved' });
   await h.api.filter('kind', 'meeting'); assert.equal(queries.length, 2, 'type filtering is explicitly local to loaded records');
+});
+
+test('管理员筛选所有协调需求完成申请并可核对原周报反馈，提报人沿用原审批栏', async () => {
+  const h = harness(), queries = [];
+  h.S.profile.role = 'ops';
+  h.S.completions = [row({ source_snapshot: { ...preview, coordination_review: {
+    report_week: '2026-11-30', progress: '已确认交付\n<img src=x>'
+  } } })];
+  h.options.queryCompletions = async query => { queries.push(JSON.parse(JSON.stringify(query))); return true; };
+  await h.api.filter('kind', 'plan');
+  await h.api.filter('review_scope', 'coordination');
+  assert.deepEqual(queries.at(-1), { project_id: '', status: 'pending', review_scope: 'coordination' });
+  await h.api.filter('project_id', 'p1');
+  assert.deepEqual(queries.at(-1), { project_id: 'p1', status: 'pending', review_scope: 'coordination' });
+
+  const html = h.api.renderQueue({ scope: 'all' });
+  assert.match(html, /<option value="coordination" selected>协调需求完成申请/);
+  assert.match(html, /正式反馈周 2026-11-30/);
+  assert.doesNotMatch(html, /事项类型（已加载范围）/);
+  const token = Number(/CompletionReview.openKey\((\d+)\)/.exec(html)[1]);
+  await h.api.openKey(token);
+  assert.match(h.api.overlayHtml(), /正式反馈周 2026-11-30/);
+  assert.match(h.api.overlayHtml(), /周报原反馈<\/b><br>已确认交付\n&lt;img src=x&gt;/);
+  assert.doesNotMatch(h.api.overlayHtml(), /<img src=x>/);
+
+  await h.api.filter('review_scope', '');
+  assert.deepEqual(queries.at(-1), { project_id: 'p1', status: 'pending' });
+  h.S.profile.role = 'pm';
+  h.S.completions = [];
+  assert.doesNotMatch(h.api.renderQueue(), /审核范围/);
+  await h.api.filter('review_scope', 'coordination');
+  assert.equal(queries.length, 3);
 });
 
 test('a local type miss on a partial page is described as incomplete and still offers later pages', async () => {

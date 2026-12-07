@@ -9,7 +9,7 @@ const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8')
   .replace(/\(async function boot\(\) \{[\s\S]*?\}\)\(\);/, '');
 const fixtureSource = fs.readFileSync(new URL('./frontend-render.mjs', import.meta.url), 'utf8');
 const sample = vm.runInNewContext(fixtureSource.slice(fixtureSource.indexOf('function pad2'), fixtureSource.indexOf('\nfunction run(')) + ';DB;', {Date});
-const reporterModules = ['planning-windows.js', 'report-scopes.js', 'baseline-core.js', 'reporter-tasks.js', 'completion-review.js', 'coordination-workbench.js', 'monthly-plans.js', 'monthly-summaries.js', 'report-attachments.js', 'reporter-archive.js', 'admin-archive.js']
+const reporterModules = ['planning-windows.js', 'report-scopes.js', 'baseline-core.js', 'reporter-tasks.js', 'completion-review.js', 'monthly-plans.js', 'monthly-summaries.js', 'report-attachments.js', 'reporter-archive.js', 'admin-archive.js']
   .map(name => [name, fs.readFileSync(new URL('../web/' + name, import.meta.url), 'utf8')]);
 const loginBoot = fs.readFileSync(new URL('../web/login-boot.js', import.meta.url), 'utf8');
 
@@ -17,6 +17,7 @@ test('commercial form keeps a baseline-only core while real monthly feedback and
   const browser = await chromium.launch({channel:'msedge',headless:true});
   try {
     const page=await browser.newPage({viewport:{width:1600,height:1000}});
+    await page.clock.setFixedTime(new Date('2026-10-20T10:00:00+08:00'));
     await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<div id="root"></div><div id="toast"></div>'}));
     await page.goto('http://monthly-core.test/');
     await page.evaluate(()=>{
@@ -59,7 +60,7 @@ function fixture(role = 'ops') {
   const tables = structuredClone(sample), calls = [], root = {innerHTML: '', querySelectorAll: () => []}, downloads = [], dom = new Map();
   const assets = Object.fromEntries(['app.js', 'reporter-tasks.js', 'reporter-tasks.css', 'reporter-workbench.css', 'completion-review.js', 'completion-review.css',
     'report-attachments.js', 'report-attachments.css', 'reporter-archive.js', 'reporter-archive.css', 'admin-archive.js', 'admin-archive.css', 'admin-overview.css',
-    'rich-text.js', 'rich-editor.js','planning-windows.js','report-scopes.js','baseline-core.js','coordination-workbench.js', 'monthly-plans.js', 'monthly-summaries.js', 'vendor/quill/quill.js', 'vendor/quill/quill.core.css'].map(key => [key, '/assets/' + key]));
+    'rich-text.js', 'rich-editor.js','planning-windows.js','report-scopes.js','baseline-core.js','monthly-plans.js', 'monthly-summaries.js', 'vendor/quill/quill.js', 'vendor/quill/quill.core.css'].map(key => [key, '/assets/' + key]));
   dom.set('planning-assets', {textContent: JSON.stringify(assets)}); dom.set('toast', {style: {}});
   const profile = {user_id: 'current', name: '当前演示用户', role, status: 'approved', project_id: 'p1', biz_line: '土建工程（东地块）'};
   tables.profiles = [profile, {user_id: 'other', name: '另一演示成员', role: 'pm', status: 'approved'}];
@@ -85,13 +86,33 @@ function fixture(role = 'ops') {
   const context = {window, document,
     localStorage: {getItem: () => null, setItem() {}, removeItem() {}}, Date, console, setTimeout: () => 1, clearTimeout() {},
     fetch: async (url, init) => {
+      if(url.startsWith('/api/meeting-data/')){
+        const query=JSON.parse(init.body), reports=tables.reports || [];
+        const periods=new Map();
+        for(const row of reports){
+          const week=window.PlanningWindows.periodStart(row.scope_week || row.period,row.submitted_at || row.created_at);
+          if(week && !periods.has(week))periods.set(week,row.period);
+        }
+        const directory=url.endsWith('/periods');
+        const call={table:directory?'@overviewDirectory':'@overviewRows',operation:'select',query};
+        calls.push(call);
+        const result=await handler(call);
+        const data=directory?Array.from(periods,([week,period])=>({week,period})): {
+          reports:reports.filter(row=>query.project_ids.includes(row.project_id) && (query.week===window.PlanningWindows.periodStart(row.scope_week || row.period,row.submitted_at || row.created_at)
+            || query.report_months?.includes(row.biz?.monthly_plan_month || String(row.scope_week || row.period).slice(0,7)))),
+          plans:(tables['@monthlyPlans'] || []).filter(row=>query.project_ids.includes(row.project_id) && query.plan_months?.includes(String(row.plan_month).slice(0,7))),
+          summaries:(tables['@monthlySummaries'] || []).filter(row=>query.project_ids.includes(row.project_id) && query.summary_months?.includes(row.month))
+        };
+        return {ok:!result?.error,json:async()=>result?.error || result?.data && !Array.isArray(result.data)?result:{data}};
+      }
       if(url==='/api/commercial-module-grants'){assert.equal(init.method,'GET');assert.equal(init.body,undefined);const operation={table:'@businessModuleGrants',operation:'select',query:{}};calls.push(operation);const result=await handler(operation);return {ok:!result?.error,json:async()=>result};}
+      if(url==='/api/project-reporting-grants'){assert.equal(init.method,'GET');assert.equal(init.body,undefined);const operation={table:'@projectReportingGrants',operation:'select',query:{}};calls.push(operation);const result=await handler(operation);return {ok:!result?.error,json:async()=>result};}
       if(url.startsWith('/api/monthly-summaries?month=')){
         assert.equal(init.method,'GET');assert.equal(init.body,undefined);
         const operation={table:'@monthlySummaries',operation:'select',query:{month:new URL(url,'http://anonymous.test').searchParams.get('month')}};calls.push(operation);const result=await handler(operation);return {ok:!result?.error,json:async()=>result};
       }
-      const sources = {'/api/report-scopes/list':'@reportScopes','/api/monthly-plans/list':'@monthlyPlans','/api/reporter-tasks/list': '@reporterTasks', '/api/project-people/list': '@projectPeople', '/api/completions/list': '@completions','/api/coordination-tasks/list':'@coordinationTasks','/api/coordination-tasks/create':'@coordinationCreate',
-        '/api/report-attachments/list': '@reportAttachments', '/api/project-plan-statistics':'@nodeStatistics'};
+      const sources = {'/api/report-scopes/list':'@reportScopes','/api/monthly-plans/list':'@monthlyPlans','/api/reporter-tasks/list': '@reporterTasks', '/api/project-people/list': '@projectPeople', '/api/completions/list': '@completions','/api/coordination-tasks/list':'@coordinationTasks',
+        '/api/report-attachments/list': '@reportAttachments', '/api/project-plan-statistics':'@nodeStatistics', '/api/weekly-collaboration/next-week':'@nextCollaboration'};
       assert.ok(sources[url], 'unexpected read endpoint: ' + url);
       const operation = {table: sources[url], operation: 'select', query: JSON.parse(init.body)};
       calls.push(operation);
@@ -123,7 +144,8 @@ test('every authorized page and detail tab renders the same content as a complet
     for (const route of routes) {
       const full = fixture(role), lazy = fixture(role);
       for (const f of [full, lazy]) Object.assign(f.S, {view: route.view, detailPid: route.pid, detailTab: route.tab});
-      await full.loadData(Object.keys(full.dataSources)); await lazy.loadPageData();
+      await full.loadData(['projects','pms','reportScopes']);
+      await full.loadData(Object.keys(full.dataSources).filter(key=>!['overviewRows','overviewDirectory'].includes(key))); await lazy.loadPageData();
       for (const f of [full, lazy]) {
         if (route.view === 'form' || route.view === 'center') await f.preparePM();
         f.renderShell();
@@ -133,13 +155,35 @@ test('every authorized page and detail tab renders the same content as a complet
   }
 });
 
-test('monthly completion summaries use month-scoped GET snapshots and a failed refresh never renders prior month content',async()=>{
-  const f=fixture();f.S.view='presCom';f.S.overviewUI.period='2026-10-26';
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?{data:[{id:'summary-'+operation.query.month,project_id:'p3',month:operation.query.month,line:'机电工程',owner_id:'anonymous-owner',owner_name:'匿名提报人',items:[{source_id:'source',name:operation.query.month+'月度独立原文',progress:'已完成现场核查'}]}]}:{data:f.tables[operation.table] || []});
-  assert.equal(await f.loadPageData(),true);f.renderShell();assert.match(f.root.innerHTML,/2026-10月度独立原文/);assert.match(f.root.innerHTML,/不计作周报提交/);
-  const first=f.calls.filter(call=>call.table==='@monthlySummaries').length;await f.loadData(['monthlySummaries']);assert.equal(f.calls.filter(call=>call.table==='@monthlySummaries').length,first);
-  f.S.overviewUI.period='2026-11-02';assert.equal(await f.loadData(['monthlySummaries']),true);f.renderShell();assert.match(f.root.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(f.root.innerHTML,/2026-10月度独立原文/);
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?{error:{message:'匿名网络中断'}}:{data:f.tables[operation.table] || []});assert.equal(await f.loadData(['monthlySummaries'],true),false);f.renderShell();assert.match(f.root.innerHTML,/月度汇总读取失败/);assert.doesNotMatch(f.root.innerHTML,/2026-11月度独立原文/);
+function overviewHistoryFixture() {
+  const context={window:null,AbortController};
+  context.window=context;vm.createContext(context);
+  for(const file of ['monthly-summaries.js','planning-windows.js','meeting-view.js','overview-history.js'])
+    vm.runInContext(fs.readFileSync(new URL('../web/'+file,import.meta.url),'utf8'),context);
+  const heading={},picker={},body={innerHTML:'',set textContent(value){this.innerHTML=value;}};
+  const section={open:false,isConnected:true,dataset:{},querySelector(selector){
+    if(selector==='summary')return heading;
+    if(selector==='input[type="month"]')return picker;
+    return body;
+  }};
+  const projects=[{id:'p3',name:'匿名项目'}];
+  const options={projects,projectIds:['p3'],month:'2026-10',line:'机电工程',commercial:true,overview:true,escape:String};
+  const response=month=>({data:{reports:[],plans:[],summaries:[{id:'s',project_id:'p3',month,line:'机电工程',owner_name:'匿名提报人',
+    items:[{source_id:'one',name:month+'月度独立原文',progress:'已完成'}]}]}});
+  return {history:context.OverviewHistory,options,section,body,response};
+}
+
+test('collapsed project history reads on open, scopes the month and a failed refresh clears prior month content',async()=>{
+  const {history,options,section,body,response}=overviewHistoryFixture(),queries=[];
+  const request=async(url,query)=>{assert.equal(url,'/api/meeting-data/rows');queries.push(query);return response(query.summary_months[0]);};
+  assert.match(history.html(options,''),/data-summary-month="2026-10"/);
+  await history.load(section,options,request,()=>true);assert.equal(queries.length,0);
+  section.open=true;await history.load(section,options,request,()=>true);
+  assert.deepEqual(JSON.parse(JSON.stringify(queries[0])),{project_ids:['p3'],report_months:['2026-10'],plan_months:['2026-10'],summary_months:['2026-10'],line:'机电工程'});
+  assert.match(body.innerHTML,/2026-10月度独立原文/);
+  await history.load(section,{...options,month:'2026-11'},request,()=>true);assert.match(body.innerHTML,/2026-11月度独立原文/);assert.doesNotMatch(body.innerHTML,/2026-10月度独立原文/);
+  await history.load(section,options,async()=>({error:{message:'匿名中断'}}),()=>true);
+  assert.match(body.innerHTML,/月度汇总读取失败/);assert.doesNotMatch(body.innerHTML,/月度独立原文/);
 });
 
 test('commercial extra grants load as read-only session data and an authorization read failure blocks the extra scope without switching its draft',async()=>{
@@ -150,10 +194,32 @@ test('commercial extra grants load as read-only session data and an authorizatio
   f.resetPageData();assert.deepEqual(Array.from(f.S.businessModuleGrants),[]);
 });
 
-test('a monthly summary arriving after logout cannot populate another account snapshot',async()=>{
-  const f=fixture();f.S.view='presCom';f.S.overviewUI.period='2026-10-26';let release;
-  f.setHandler(operation=>operation.table==='@monthlySummaries'?new Promise(resolve=>{release=resolve;}):{data:[]});const pending=f.loadData(['monthlySummaries']);f.resetPageData();f.S.uid='new-account';f.S.session={user:{id:'new-account'}};
-  release({data:[{id:'old-summary',project_id:'p3',month:'2026-10',line:'机电工程',items:[{name:'旧账号隐私'}]}]});await pending;assert.deepEqual(Array.from(f.S.monthlySummaries),[]);assert.doesNotMatch(f.root.innerHTML,/旧账号隐私/);
+test('a failed custom grant read retains the selected project profession and blocks submission',async()=>{
+  const f=fixture('pm'),pid='p3',line='匿名专业';
+  f.tables.projects.find(project=>project.id===pid).reporting_professions=[line];
+  f.tables['@projectReportingGrants']=[{user_id:'current',project_id:pid,line}];
+  f.S.view='form';f.S.pmProject=pid;
+  assert.equal(await f.loadPageData(),true);
+  await f.preparePM();f.renderShell();
+  await f.App.pmLineSet(line);
+  assert.equal(f.S.pmLine,line);
+  f.setHandler(operation=>operation.table==='@projectReportingGrants'?{error:{message:'匿名项目授权读取中断'}}:{data:f.tables[operation.table] || []});
+  assert.equal(await f.loadData(['projectReportingGrants'],true),false);
+  await f.preparePM();f.renderShell();
+  assert.equal(f.S.pmLine,line);
+  assert.match(f.root.innerHTML,/项目专业授权读取失败，原草稿保留/);
+  assert.match(f.root.innerHTML,/App.submitReport\(\)" disabled/);
+});
+
+test('a late history response cannot populate a later month or account',async()=>{
+  const {history,options,section,body,response}=overviewHistoryFixture();section.open=true;
+  let release,authorized=true;
+  const request=()=>new Promise(resolve=>{release=resolve;});
+  const earlier=history.load(section,options,request,()=>authorized);
+  await history.load(section,{...options,month:'2026-11'},async()=>response('2026-11'),()=>authorized);
+  release(response('2026-10'));await earlier;assert.match(body.innerHTML,/2026-11月度独立原文/);
+  const beforeLogout=history.load(section,options,request,()=>authorized);authorized=false;
+  release(response('2026-10'));await beforeLogout;assert.doesNotMatch(body.innerHTML,/月度独立原文/);
 });
 
 test('parallel page requests share a read; a loaded table is reused', async () => {
@@ -170,34 +236,17 @@ test('independent coordination loads before completion metadata and reaches PM w
   for (const pid of ['p1','p3']) {
     const f=fixture('pm'), id='10000000-0000-4000-8000-000000000201',key='coord:'+pid+':'+id;
     const row={id,project_id:pid,author_id:'other',author_name:'匿名协调发起人',owner_id:'current',owner_name:'当前演示用户',what:'无需周报的独立协调',due:'2026-11-01',created_at:'2026-10-21T08:00:00Z',source_key:key};
-    Object.assign(f.S,{view:'center',pmProject:pid,pmPeriod:'第1周'});
+    Object.assign(f.S,{view:'form',pmProject:pid,pmPeriod:''});
     f.setHandler(operation=>({data:operation.table==='reports'?[]:operation.table==='@coordinationTasks'?[row]:f.tables[operation.table] || [],error:null}));
     await f.loadPageData();await f.preparePM();f.renderShell();
     assert.ok(f.calls.findIndex(call=>call.table==='@coordinationTasks')<f.calls.findIndex(call=>call.table==='@completions'));
     assert.ok(f.completionSourceKeys().includes(key));
     assert.equal(f.window.ReporterTasks.sourceItems().filter(item=>item.source_key===key).length,1);
     assert.ok(f.S.followupRows.some(item=>item.source_key===key && item.source_type==='coord'));
-    assert.match(f.root.innerHTML,/无需周报的独立协调/);assert.match(f.root.innerHTML,/协调申请/);
+    assert.match(f.root.innerHTML,/无需周报的独立协调/);assert.doesNotMatch(f.root.innerHTML,/即时协调/);
     assert.equal(f.S.reports.length,0);assert.equal(f.calls.some(call=>call.operation!=='select'),false);
-    const reads=f.calls.length;f.configureReporter();f.renderShell();assert.equal(f.calls.length,reads,'composer reuses loaded people and task snapshots');
+    const reads=f.calls.length;f.configureReporter();f.renderShell();assert.equal(f.calls.length,reads,'rendering reuses loaded people and task snapshots');
   }
-});
-
-test('coordination creation integrates its source and clears rendered fields without creating or modifying a report',async()=>{
-  const f=fixture('pm');f.S.view='coordination';let created=null;
-  f.setHandler(operation=>{
-    if(operation.table==='@coordinationCreate')return {data:created={...operation.query,author_id:'current',author_name:'当前演示用户',owner_name:'当前演示用户',created_at:'2026-10-21T08:00:00Z',source_key:'coord:p1:'+operation.query.id},error:null};
-    return {data:operation.table==='reports'?[]:operation.table==='@coordinationTasks'?created?[created]:[]:f.tables[operation.table] || [],error:null};
-  });
-  await f.loadPageData();await f.preparePM();f.renderShell();
-  f.dom.set('coordination_owner_id_p1',{value:'current'});f.dom.set('coordination_what_p1',{value:'工作台即时发起'});f.dom.set('coordination_due_p1',{value:'2026-11-02'});
-  const reportDraft=JSON.stringify(f.S.coordRows);
-  await f.window.CoordinationWorkbench.create('p1');
-  assert.ok(created);assert.equal(f.S.coordinationTasks.length,1);assert.equal(f.S.reports.length,0);
-  assert.equal(JSON.stringify(f.S.coordRows),reportDraft);assert.ok(f.window.ReporterTasks.sourceItems().some(row=>row.source_key===created.source_key));
-  assert.match(f.root.innerHTML,/<textarea id="coordination_what_p1"[^>]*><\/textarea>/,'the old DOM cannot repopulate the newly cleared composer');
-  assert.equal(f.calls.filter(call=>call.table==='@coordinationCreate').length,1);
-  assert.equal(f.calls.some(call=>['reports','leader_notes'].includes(call.table) && call.operation!=='select'),false);
 });
 
 test('ops coordination page displays independent author, owner and deadline before any completion request, with no creator controls',async()=>{
@@ -238,7 +287,7 @@ test('logout clears table snapshots and late replies cannot restore the previous
 test('manual refresh fetches the visible page and invalidates other visited pages for later use', async () => {
   const f = fixture(); await f.loadData(Object.keys(f.dataSources)); f.calls.length = 0;
   f.S.view = 'members'; await f.loadPageData(true);
-  assert.deepEqual(f.calls.map(x => x.table).sort(), ['@businessModuleGrants', '@reportScopes', 'profiles', 'project_members', 'projects']);
+  assert.deepEqual(f.calls.map(x => x.table).sort(), ['@businessModuleGrants', '@projectReportingGrants', '@reportScopes', 'profiles', 'project_members', 'projects']);
   f.calls.length = 0; f.S.view = 'master'; await f.loadPageData();
   assert.deepEqual(f.calls.map(x => x.table).sort(), ['milestones', 'project_drawings', 'project_master', 'project_phases']);
 });
@@ -265,9 +314,9 @@ test('review and attachment reads are limited to their actual page consumers', a
   assert.ok(form.calls.some(call => call.table === '@reporterTasks'));
   assert.ok(form.calls.some(call => call.table === '@completions'));
   assert.ok(form.calls.some(call => call.table === '@reportAttachments'));
-  for (const view of ['mline', 'center']) {
+  for (const view of ['mline', 'master']) {
     const f = fixture('pm'); f.S.view = view; await f.loadPageData();
-    assert.ok(f.calls.some(call => call.table === '@completions'), view);
+    assert.equal(f.calls.some(call => call.table === '@completions'), view==='mline', view);
     assert.equal(f.calls.some(call => call.table === '@reportAttachments'), false, view);
   }
   for (const role of ['ops', 'president', 'pzo']) {
@@ -342,6 +391,30 @@ test('review queue pagination keeps its filter and explicitly requests all statu
   assert.equal(f.S.completionQueueIds.length, 0);
 });
 
+test('review queue sends the coordination scope before paging and omits it after clearing', async () => {
+  const f = fixture(); f.S.view = 'completion';
+  f.setHandler(operation => {
+    if (operation.table !== '@completions') return { data: f.tables[operation.table] || [] };
+    return { data: [], meta: { has_more: !operation.query.cursor, next_cursor: operation.query.cursor ? null : 'coordination-page' } };
+  });
+  await f.queryCompletions({ project_id: 'p1', status: 'pending', review_scope: 'coordination' });
+  await f.loadMoreCompletions();
+  const scoped = f.calls.filter(call => call.table === '@completions');
+  assert.equal(scoped.length, 2);
+  for (const { query } of scoped) {
+    assert.equal(query.review_scope, 'coordination');
+    assert.equal(query.project_id, 'p1');
+    assert.equal(query.status, 'pending');
+  }
+  assert.equal(scoped[0].query.cursor, undefined);
+  assert.equal(scoped[1].query.cursor, 'coordination-page');
+  await f.queryCompletions({ project_id: 'p1', status: 'pending', review_scope: '' });
+  const cleared = f.calls.filter(call => call.table === '@completions').at(-1).query;
+  assert.equal(cleared.review_scope, undefined);
+  assert.equal(cleared.project_id, 'p1');
+  assert.equal(cleared.cursor, undefined);
+});
+
 test('visible source status reads do not insert supplemental approvals into the paginated personal queue', async () => {
   const f = fixture('pm'); f.S.view = 'mline';
   f.setHandler(operation => {
@@ -374,7 +447,7 @@ test('initial PM login executes the real login loader and loads completion plus 
 
 test('a leader opens a report version from summary with only that report metadata and without navigating', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData(); f.renderShell(); f.installLoginBoot();
-  const report = f.S.reports.find(r => r.project_id === 'p1'), attachmentId = '11111111-1111-4111-8111-111111111111';
+  const report = f.S.overviewRows.reports.find(r => r.project_id === 'p1'), attachmentId = '11111111-1111-4111-8111-111111111111';
   report.biz = { attachments: [attachmentId], followups: [{ source_key: 'leader:p1:history-lead', source_type: 'leader', title: '历史跟进', what: '原填报事项', progress: '当期反馈', status: 'completed' }] };
   report.coord_items = [{ source_id: 'history-coord', who: '测试承办人', what: '待办' }];
   const before = f.root.innerHTML, queueBefore = Array.from(f.S.completionQueueIds || []); f.calls.length = 0;
@@ -403,7 +476,7 @@ test('a leader opens a report version from summary with only that report metadat
 
 test('late version metadata cannot open the previous report after navigation', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData();
-  const report = f.S.reports.find(r => r.project_id === 'p1'); let release, held = false;
+  const report = f.S.overviewRows.reports.find(r => r.project_id === 'p1'); let release, held = false;
   f.setHandler(operation => {
     if (operation.table === '@reportAttachments' && !held) { held = true; return new Promise(resolve => {release = resolve;}); }
     return {data: f.tables[operation.table] || [], meta: {has_more: false}};
@@ -412,7 +485,8 @@ test('late version metadata cannot open the previous report after navigation', a
   await new Promise(resolve => setImmediate(resolve));
   await f.App.view('presCom');
   release({data: []}); await history;
-  assert.equal(f.S.view, 'presCom'); assert.equal(f.dom.has('zh_modal'), false);
+  assert.equal(f.S.view, 'pres'); assert.equal(f.S.overviewUI.project, 'p3');
+  assert.equal(f.dom.has('zh_modal'), false);
 });
 
 test('source-key status reads consume every batch and cursor page without changing the review queue metadata', async () => {
@@ -550,8 +624,8 @@ test('a late milestone save response after switching accounts cannot mutate new 
 
 test('same-page version requests opened A then B only display B when A finishes last', async () => {
   const f = fixture('president'); f.S.view = 'pres'; await f.loadPageData();
-  const base = structuredClone(f.S.reports[0]);
-  f.S.reports = [{...structuredClone(base), id: '101', change_text: 'A版本内容'}, {...structuredClone(base), id: '102', change_text: 'B版本内容'}];
+  const base = structuredClone(f.S.overviewRows.reports[0]);
+  f.S.overviewRows.reports = [{...structuredClone(base), id: '101', change_text: 'A版本内容'}, {...structuredClone(base), id: '102', change_text: 'B版本内容'}];
   const releases = new Map();
   f.setHandler(operation => operation.table === '@reportAttachments' ? new Promise(resolve => releases.set(operation.query.report_ids[0], resolve)) : {data: []});
   const a = f.App.showReportHistory('101'), b = f.App.showReportHistory('102');
@@ -646,7 +720,7 @@ test('native changes with a delayed new scope cannot autosave old DOM after 700m
           const projects = [{id: 'p1', name: '匿名项目甲', project_type: residential ? 'res' : 'com'}, {id: 'p2', name: '匿名项目乙', project_type: 'res'}];
           const initialLine = residential ? '综合' : '土建工程（东地块）';
           const make = (id, pid, line, period, name) => ({id, project_id: pid, line, period, author_id: 'anonymous', author_name: '匿名填报人',
-            updated_at: '2020-01-01T00:00:00Z', node_items: [], coord_items: [], biz: {form_version: 2, nodes: [], items: [{name, prog: ''}], attachments: [], followups: []}});
+            submitted_at: '2020-01-01T00:00:00Z', updated_at: '2020-01-01T00:00:00Z', node_items: [], coord_items: [], biz: {form_version: 2, nodes: [], items: [{name, prog: ''}], attachments: [], followups: []}});
           window.fixtureTables.projects = projects;
           window.fixtureTables.project_members = projects.map(p => ({project_id: p.id, user_id: 'anonymous'}));
           window.fixtureTables.reports = [make(1, 'p1', initialLine, period, '旧范围计划'), make(2, 'p1', '机电工程', period, '新范围计划'),
@@ -661,7 +735,10 @@ test('native changes with a delayed new scope cannot autosave old DOM after 700m
         if (entry === 'module') await page.locator('#planBizLine').selectOption('机电工程');
         else if (entry === 'period') await page.locator('#pmPeriod').selectOption('第42周');
         else if (entry === 'project') await page.locator('#planProject').selectOption('p2');
-        else await page.locator('.planning-mainnav').getByRole('button', {name: '历史记录', exact: true}).click();
+        else {
+          await page.locator('.planning-mainnav .planning-primary-trigger').filter({hasText:'本期填报'}).click();
+          await page.locator('.planning-dropdown[aria-label="本期填报子菜单"]').getByRole('button', {name: '本期专业汇总', exact: true}).click();
+        }
         await page.waitForFunction(() => window.waitingForAttachmentRead === true);
         await browserExpect(page.locator('[role="status"]')).toContainText('正在加载填报页面');
         await browserExpect(page.locator('#bi_nm_0')).toHaveCount(0);
@@ -675,7 +752,8 @@ test('native changes with a delayed new scope cannot autosave old DOM after 700m
         await page.evaluate(() => window.releaseAttachmentRead());
         await page.waitForFunction(() => !window.scopeTest.S.pmScopeTransition);
         if (entry === 'history') {
-          await page.locator('.planning-mainnav').getByRole('button', {name: '本期填报', exact: true}).click();
+          await page.locator('.planning-mainnav .planning-primary-trigger').filter({hasText:'本期填报'}).click();
+          await page.locator('.planning-dropdown[aria-label="本期填报子菜单"]').getByRole('button', {name: '本期填报', exact: true}).click();
           await browserExpect(page.locator('#bi_nm_0')).toHaveValue('旧范围尚未提交的输入');
         } else {
           await browserExpect(page.locator('#bi_nm_0')).toHaveValue('新范围计划');

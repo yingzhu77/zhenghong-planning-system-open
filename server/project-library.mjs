@@ -143,13 +143,18 @@ export async function loadProjectDocument(pool,user,uploadDir,inputId,options={}
  }
  const withAccess=callback=>original?withIdentity(pool,user.id,callback):withManagementRead(pool,user,callback);
  const first=await withAccess(permission);let body;
- try{body=await readFile(absolutePath(uploadDir,first.row));}catch(error){if(error.code==='ENOENT')throw new HttpError(404,'资料原文件不存在');throw error;}
  if(!original){
   if(watermarkJobs>=2)throw new HttpError(429,'正在生成其他资料水印，请稍后再试','library_busy');
-  const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'}).format(new Date());
-  const label=first.project.name+' · '+first.profile.name+' · '+stamp;
-  watermarkJobs++;try{body=await watermarkLibraryFile(body,first.row.mime,label);}finally{watermarkJobs--;}
+  watermarkJobs++;
  }
+ try{
+  try{body=await readFile(absolutePath(uploadDir,first.row));}catch(error){if(error.code==='ENOENT')throw new HttpError(404,'资料原文件不存在');throw error;}
+  if(!original){
+   const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'}).format(new Date());
+   const label=first.project.name+' · '+first.profile.name+' · '+stamp;
+   body=await watermarkLibraryFile(body,first.row.mime,label);
+  }
+ }finally{if(!original)watermarkJobs--;}
  // Recheck project access, withdrawal and password revision after generation.
  await withAccess(async client=>{const current=await permission(client);await event(client,user,current.row.project_id,id,original?'original_download':options.inline?'preview':'download');});
  const ext=path.extname(first.row.name),name=original?first.row.name:first.row.name.slice(0,-ext.length)+'_水印'+ext;

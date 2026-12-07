@@ -118,8 +118,8 @@ test('initiated pagination deduplicates record ids and keeps the latest revision
   assert.deepEqual(h.S.completions, []);
 });
 
-test('a PM initiator opens an exact coordination request and reviews without a reporter preview', async () => {
-  const h = harness((url, body) => url.endsWith('/list') ? page([row()])
+test('a PM initiator keeps approval when administrators share the completion review authority', async () => {
+  const h = harness((url, body) => url.endsWith('/list') ? page([row({ review_authority: 'initiator_or_ops' })])
     : { data: row({ status: 'approved', revision: 3, ...body }), error: null });
   await h.api.loadInitiated(false);
   const token = tokens(h.api.renderInitiatedQueue())[0];
@@ -136,7 +136,7 @@ test('a PM initiator opens an exact coordination request and reviews without a r
   assert.deepEqual(h.S.completions, [], 'reviewing others cannot insert their request into the owner queue');
 });
 
-test('ops cannot review direct coordination requests while its other review scope remains available', async () => {
+test('ops cannot review direct coordination requests when the service denies review', async () => {
   const h = harness(); h.S.profile.role = 'ops';
   h.S.completions = [row({ can_review: false })];
   await h.api.open(coordKey, { owner_id: 'recipient' });
@@ -146,6 +146,43 @@ test('ops cannot review direct coordination requests while its other review scop
   h.S.completions = [row({ source_key: handoverKey, can_review: true, review_authority: 'ops', source_snapshot: { ...coordSource, source_key: handoverKey, group: 'handover' } })];
   await h.api.open(handoverKey, { owner_id: 'recipient' });
   assert.match(h.api.overlayHtml(), /CompletionReview.review\('approve'\)/);
+});
+
+test('ops can approve the exact coordination application authorized by the service', async () => {
+  const h = harness((url, body) => url.endsWith('/list') ? page([row({ status: 'approved', revision: 4, reviewer_name: '匿名审核人', review_authority: 'initiator_or_ops' })])
+    : { data: row({ id: body.id, status: 'approved', revision: 3 }), error: null });
+  h.S.profile.role = 'ops'; h.S.completionQuery.status = 'pending';
+  h.S.completionQueueIds = ['coord-request']; h.S.completions = [row({ review_authority: 'initiator_or_ops' })];
+  const queue = h.api.renderQueue({ scope: 'all' });
+  assert.match(queue, /匿名项目一[^<]*协调／移交/);
+  assert.match(queue, /<button[^>]*>审核销项<\/button>/);
+  await h.api.openKey(tokens(queue)[0]);
+  assert.match(h.api.overlayHtml(), /匿名承办人/);
+  assert.match(h.api.overlayHtml(), /已核验完成结果/);
+  assert.match(h.api.overlayHtml(), /实际完成日期：2026-10-20/);
+  assert.match(h.api.overlayHtml(), /<button[^>]*>通过并销项<\/button>/);
+  await h.api.review('approve');
+  assert.deepEqual(h.calls[0], { url: '/api/completions/review', body: { id: 'coord-request', expected_revision: 2, decision: 'approve', note: '', rich_text: {} } });
+  assert.doesNotMatch(h.api.renderQueue({ scope: 'all' }), /匿名资料核对/);
+  await h.api.refresh();
+  assert.deepEqual(h.calls[1], { url: '/api/completions/list', body: { id: 'coord-request' } });
+  assert.match(h.api.overlayHtml(), /已审核销项/);
+  assert.match(h.api.overlayHtml(), /匿名审核人/);
+});
+
+test('ops can read a closed coordination request without being allowed to reopen it', async () => {
+  const approved = row({ status: 'approved', revision: 3, reviewer_name: '原协调发起人', review_authority: 'initiator_or_ops', can_review: false });
+  const h = harness(() => page([approved]));
+  h.S.profile.role = 'ops'; h.S.completionQuery.status = 'approved';
+  h.S.completionQueueIds = [approved.id]; h.S.completions = [approved];
+  const queue = h.api.renderQueue({ scope: 'all' });
+  assert.match(queue, /<button[^>]*>查看<\/button>/);
+  await h.api.openKey(tokens(queue)[0]);
+  await h.api.refresh();
+  assert.match(h.api.overlayHtml(), /原协调发起人/);
+  assert.doesNotMatch(h.api.overlayHtml(), /重新打开事项/);
+  await h.api.review('reopen');
+  assert.deepEqual(h.calls, [{ url: '/api/completions/list', body: { id: approved.id } }]);
 });
 
 test('initiator approval writes are single-flight and conflicts preserve the entered explanation', async () => {
@@ -195,6 +232,7 @@ test('the owner keeps the preview and application workflow with no reviewer cont
   assert.equal(h.calls[0].url, '/api/completions/preview');
   assert.equal(h.calls[1].url, '/api/completions/request');
   assert.equal(h.calls[1].body.owner_id, undefined);
+  assert.match(h.messages.at(-1)[0], /协调发起人或管理员审核/);
 });
 
 test('unknown completion category displays unable to determine in request details', async () => {

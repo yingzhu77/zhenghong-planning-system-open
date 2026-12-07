@@ -77,3 +77,20 @@ test('manual edits invalidate AI deletion, and failed replacement rolls back bot
   f.rows[0].prog='原进展\n用户已自行调整的文字';assert.equal(current().applied.length,0);
   assert.throws(()=>save({items:[{...suggestion.items[0],operation:'remove',progress:''}]}),/找不到/);
 });
+
+test('undoing AI progress keeps the blocker and actual completion date entered later', () => {
+  const f = fixture(), ledger = [];
+  const saved = helper.apply({...f, current:f.current(), entries:ledger, richText:rich, save:()=>true});
+  f.rows[0].blocker = '另行跟进验收';
+  f.rows[0].actual_completion_date = '2026-10-26';
+  const undo = persist => helper.undo({transaction:saved.transaction, current:f.current(), rows:f.rows, entries:ledger, save:persist});
+  const after = JSON.stringify([f.rows, ledger]);
+  assert.throws(() => undo(() => false), /保存失败/);
+  assert.equal(JSON.stringify([f.rows, ledger]), after);
+  undo(() => true);
+  assert.equal(f.rows[0].prog, '原进展');
+  assert.equal(f.rows[0]._rich.prog.ops[0].attributes.bold, true);
+  assert.equal(f.rows[0].blocker, '另行跟进验收');
+  assert.equal(f.rows[0].actual_completion_date, '2026-10-26');
+  assert.equal(ledger.length, 0);
+});

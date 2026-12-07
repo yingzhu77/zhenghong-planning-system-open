@@ -144,7 +144,7 @@
     });});
   }
   function binding(id) {
-    var match=/^admin_plan_(mod|name)_(\d+)$/.exec(id),context=editorContext;
+    var match=/^admin_plan_(mod|name|progress)_(\d+)$/.exec(id),context=editorContext;
     if(!match || !context || context.key!==contextKey() || !allowed() || busy)return null;
     var field=match[1],row=context.rows[Number(match[2])];
     if(!row || mode==='manual' && !editable(currentTarget()) || mode==='saved' && savedLock(savedEntry()))return null;
@@ -218,17 +218,17 @@
     if(Array.isArray(data.targets))catalog.targets=catalog.targets.filter(function(target){return projectKey(target)!==project;}).concat(data.targets);
     if(Array.isArray(data.project_professions))catalog.project_professions=(catalog.project_professions || []).filter(function(entry){return projectKey(entry)!==project;}).concat(data.project_professions.filter(function(entry){return projectKey(entry)===project;}));
     if(Array.isArray(data.plans))catalog.plans=catalog.plans.filter(function(plan){return !sameProject(plan,scope);}).concat(data.plans);
-    imported={file_name:fileName,warnings:data.warnings || [],sheets:data.sheets || [],rows:data.rows.map(function(row){
+    imported={file_name:fileName,diagnostic_id:data.diagnostic_id,warnings:data.warnings || [],sheets:data.sheets || [],rows:data.rows.map(function(row){
       var mapped=nameWithStandard(row),target=row.owner_id && row.line && currentTargets().find(function(entry){return entry.owner_id===row.owner_id && entry.line===row.line;});
       var refs=Array.isArray(row.source_refs)?row.source_refs:Object.values(row.source_refs || {}).flat().filter(Boolean);
       var progress=String(row.progress || ''),actualDate=row.actual_due || row.actual_due_note;if(actualDate)progress+=(progress?'\n':'')+'原表实际完成时间：'+actualDate;
-      return Object.assign(mapped,{progress:progress,id:row.id || '',region_id:row.region_id || '',source:row.source || refs[0] || {},source_refs:refs,reporter_hint:row.reporter_hint || '',line_hint:row.line_hint || row.line || '',assigned_line:row.line || '',match_basis:row.match_basis || '',profession_mapping:row.profession_mapping || null,profession_suggestion:row.profession_suggestion || null,warnings:row.warnings || [],target_key:target?targetKey(target):'',included:row.included!==false,exclusion_reason:row.exclusion_reason || '',manual_fields:row.manual_fields || []});
+      return Object.assign(mapped,{source_id:row.import_source_id,progress:progress,id:row.id || '',region_id:row.region_id || '',source:row.source || refs[0] || {},source_refs:refs,reporter_hint:row.reporter_hint || '',line_hint:row.line_hint || row.line || '',assigned_line:row.line || '',match_basis:row.match_basis || '',profession_mapping:row.profession_mapping || null,profession_suggestion:row.profession_suggestion || null,warnings:row.warnings || [],target_key:target?targetKey(target):'',included:row.included!==false,exclusion_reason:row.exclusion_reason || '',manual_fields:row.manual_fields || []});
     })};importDrafts.delete(importKey());operation=null;previewPage=0;
     if(Array.isArray(data.summaries))catalog.summaries=data.summaries;
   }
   function adoptMonthBundle(data,fileName) {
-    var active=month,initial=copy(catalog),batch={months:data.batches.map(function(value){return value.month;}),options:{},file_name:fileName,unassigned:data.unassigned_regions || [],saved:false};
-    for(var parsed of data.batches){month=parsed.month;catalog=copy(initial);adoptPreview(parsed,fileName);importChoices=new Map();stashImport();batch.options[month]={plans:month!==batchBase && !!parsed.rows.length,summary:month===batchBase && !!parsed.rows.length};}
+    var active=month,initial=copy(catalog),batch={months:data.batches.map(function(value){return value.month;}),options:{},file_name:fileName,diagnostic_id:data.diagnostic_id,unassigned:data.unassigned_regions || [],saved:false};
+    for(var parsed of data.batches){month=parsed.month;catalog=copy(initial);adoptPreview(Object.assign({},parsed,{diagnostic_id:data.diagnostic_id}),fileName);importChoices=new Map();stashImport();batch.options[month]={plans:month!==batchBase && !!parsed.rows.length,summary:month===batchBase && !!parsed.rows.length};}
     month=active;monthBatches.set(batchKey(),batch);var saved=importDrafts.get(importKey());catalog=saved?saved.catalog:initial;restoreImport();
   }
   function archivePreview(state,label) {
@@ -332,7 +332,9 @@
     flush();var generation=epoch,key=contextKey();busy=true;error='';render();
     try {
       var query='project_id='+encodeURIComponent(scope.project_id)+'&month='+encodeURIComponent(batchMode==='pair'?(batchBase || month):month)+(scope.report_scope_id?'&report_scope_id='+encodeURIComponent(scope.report_scope_id):'')+(batchMode==='pair'?'&include_next=1':'');
-      var result=await global.fetch('/api/admin-plans/import?'+query,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},body:file});
+      var headers={'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+      if(file.name.length<=255 && !/[\\/\u0000-\u001f\u007f]/.test(file.name))headers['X-Import-Name']=encodeURIComponent(file.name);
+      var result=await global.fetch('/api/admin-plans/import?'+query,{method:'POST',credentials:'same-origin',headers:headers,body:file});
       var data=await response(result,'Excel 解析失败，请检查文件后重试');
       if(generation!==epoch || key!==contextKey() || !allowed())return;
       if(Array.isArray(data.batches))adoptMonthBundle(data,file.name);else{monthBatches.delete(batchKey());adoptPreview(data,file.name);importChoices=new Map();}
@@ -493,7 +495,9 @@
     }
     if(!global.confirm('确认保存到 '+plans.length+' 份提报人月计划（'+count+' 项'+(mode==='excel'?'导入事项':'事项')+'）？\n保存后将直接显示在相应提报人的计划填报中，不会提交周报。'))return false;
     var fingerprint=JSON.stringify(plans);if(!operation || operation.fingerprint!==fingerprint)operation={id:uuid(),fingerprint:fingerprint};
-    var generation=epoch,key=contextKey(),active=cfg,payload={operation_id:operation.id,plans:plans};busy=true;render();
+    var generation=epoch,key=contextKey(),active=cfg,payload={operation_id:operation.id,plans:plans};
+    if(mode==='excel' && imported?.diagnostic_id)payload.diagnostic_id=imported.diagnostic_id;
+    busy=true;render();
     try {
       var data=check(await active.request('/api/admin-plans/save',payload),'计划保存失败，请重试');
       if(generation!==epoch || key!==contextKey() || !allowed())return false;
@@ -507,6 +511,17 @@
       return true;
     }catch(cause){if(generation===epoch && key===contextKey())error=cause.message || '计划保存失败；当前内容已保留，请重试。';return false;}
     finally{if(generation===epoch){busy=false;editorContext=null;render();}}
+  }
+  function summaryItem(row,sourceId) {
+    var item={mod:String(row.mod || ''),name:String(row.name || ''),due:row.due || '',progress:String(row.progress || '')};
+    if(sourceId)item.source_id=sourceId;
+    if(!cfg.richCollect || !cfg.richCopy)return item;
+    var result=cfg.richCollect(cfg.richCopy(row,item,{mod:'mod',name:'name',progress:'progress'}));
+    var fields=Object.fromEntries(Object.entries(result.rich_text?.fields || {}).filter(function(pair){
+      return pair[1].ops.some(function(op){return op.attributes && Object.keys(op.attributes).length;});
+    }));
+    if(Object.keys(fields).length)result.rich_text={v:1,fields:fields};else delete result.rich_text;
+    return result;
   }
   function monthBundlePayload() {
     var batch=currentBatch(),plans=[],summaries=[],total=0;
@@ -526,7 +541,7 @@
             plans.push(planPayload(group.target,items,plan?plan.id:null));
           }
           if(choice.summary){var prior=(catalog.summaries || []).find(function(row){return row.project_id===group.target.project_id && (row.report_scope_id || '')===(group.target.report_scope_id || '') && row.line===group.target.line && row.owner_id===group.target.owner_id && String(row.month).slice(0,7)===value;});
-            var snapshot={project_id:group.target.project_id,line:group.target.line,owner_id:group.target.owner_id,month:value,expected_summary_id:prior?prior.id:null,items:group.rows.map(function(row,index){return {source_id:'import_'+String(row.id || index).replace(/[^A-Za-z0-9_-]/g,'_')+'_'+index,mod:String(row.mod || ''),name:String(row.name || ''),due:row.due || '',progress:String(row.progress || '')};})};
+            var snapshot={project_id:group.target.project_id,line:group.target.line,owner_id:group.target.owner_id,month:value,expected_summary_id:prior?prior.id:null,items:group.rows.map(function(row,index){return summaryItem(row,row.source_id || 'import_'+String(row.id || index).replace(/[^A-Za-z0-9_-]/g,'_')+'_'+index);})};
             if(group.target.report_scope_id)snapshot.report_scope_id=group.target.report_scope_id;summaries.push(snapshot);
           }
         });
@@ -541,7 +556,7 @@
     var description=batch.months.map(function(value){var option=batch.options[value];return value+'：'+[option.plans?'月计划':'',option.summary?'月度完成情况':''].filter(Boolean).join('、');}).filter(function(value){return !value.endsWith('：');}).join('\n');
     if(!global.confirm('确认保存以下月份内容？\n'+description+'\n共 '+contents.plans.length+' 份月计划、'+contents.summaries.length+' 份月度汇总。完成情况为原表月度记录，不会生成周报或自动完成审核。'))return false;
     var fingerprint=JSON.stringify([contents.plans,contents.summaries]);if(!operation || operation.fingerprint!==fingerprint)operation={id:uuid(),fingerprint:fingerprint};
-    var payload={operation_id:operation.id,plans:contents.plans,summaries:contents.summaries},generation=epoch,key=contextKey(),active=cfg;busy=true;render();
+    var payload={operation_id:operation.id,plans:contents.plans,summaries:contents.summaries,...(batch.diagnostic_id?{diagnostic_id:batch.diagnostic_id}:{})},generation=epoch,key=contextKey(),active=cfg;busy=true;render();
     try{var result=check(await active.request('/api/admin-plans/save',payload),'月份内容保存失败，请重试');
       if(generation!==epoch || key!==contextKey() || !allowed())return false;
       if(!result || !Array.isArray(result.plans) || !Array.isArray(result.summaries))throw new Error('服务器保存结果尚未确认，当前预览保留，请重新读取后核对。');
@@ -588,16 +603,84 @@
       if(generation!==epoch || key!==contextKey() || !allowed())return false;
       if(!data || data.withdrawn!==true || !Array.isArray(data.removed_plan_ids) || !Array.isArray(data.plans))throw new Error('撤回结果尚未确认，请重新读取保存批次；当前输入保留。');
       S.monthlyPlans=(S.monthlyPlans || []).filter(function(plan){return !data.removed_plan_ids.includes(plan.id);});
+      batchHistory.forEach(function(cached){
+        const records=(cached.diagnostics || []).concat(cached.detail || []);
+        for (const record of records) if(record.operation_id===row.operation_id && record.actor_id===row.actor_id)record.withdrawn_at=true;
+      });
       if(row.actor_id===uid){monthBatches.forEach(function(batch){if(batch.savedOperation===row.operation_id)batch.withdrawn=true;});aiStates.forEach(function(state){if(state.savedOperation===row.operation_id)state.withdrawn=true;});}
       ready=false;var loaded=await load(null,true),historyLoaded=await loadBatches(),refreshed=!active.refresh || await active.refresh();
       cfg.toast(loaded && historyLoaded && refreshed?'整批已撤回，新建内容已撤销，替换前的内容已恢复；原记录保留在审计中。':'整批撤回已确认，最新数据读取失败；请稍后重新读取，当前输入保留。',loaded && historyLoaded && refreshed?'success':'warn');return true;
     }catch(cause){if(generation===epoch && key===contextKey()){error=cause.message || '撤回结果尚未确认；当前输入保留，请重新读取后核对。';}return false;}
     finally{if(generation===epoch){busy=false;editorContext=null;render();}}
   }
+  function diagnosticStatus(entry) {
+    if(entry.withdrawn_at)return '已撤回';
+    if(entry.saved_at)return '已保存';
+    return entry.failure_code?'解析失败':'已预览，尚未保存';
+  }
+  async function loadDiagnostics(pageNumber,id) {
+    if(!allowed() || !project)return;
+    var state=historyState(),scope=JSON.parse(project),generation=epoch,key=baseImportKey();
+    var ticket=(state.diagnosticTicket || 0)+1;
+    state.diagnosticTicket=ticket;state.diagnosticError='';state.diagnosticLoading=true;
+    var query=new URLSearchParams();
+    if(id)query.set('id',id.trim());
+    else{
+      query.set('project_id',scope[0]);if(scope[1])query.set('report_scope_id',scope[1]);
+      query.set('month',month);query.set('page',pageNumber);
+    }
+    function current(){return allowed() && generation===epoch && key===baseImportKey() && state.diagnosticTicket===ticket;}
+    render();
+    try{
+      var result=await response(await global.fetch('/api/admin-plans/import-diagnostics?'+query,{credentials:'same-origin'}),'诊断记录读取失败');
+      if(!current())return;
+      if(id){state.detail=result;state.detailPage=0;}
+      else{state.diagnostics=result.records;state.hasMoreDiagnostics=result.has_more;state.diagnosticPage=pageNumber;state.detail=null;}
+    }catch(cause){if(current())state.diagnosticError=cause.message;}
+    finally{if(current()){state.diagnosticLoading=false;render();}}
+  }
+  function diagnosticPage(delta) {
+    var state=historyState();state.detailPage=Math.max(0,(state.detailPage || 0)+delta);render();
+  }
+  function diagnosticDetails(state) {
+    var entry=state.detail;
+    if(!entry)return '';
+    var batches=entry.preview.batches,allRows=[],destinations=entry.destinations || {},savedMonths=new Set();
+    var sheets=batches.map(function(batch){
+      batch.rows.forEach(function(row){allRows.push({row:row,month:batch.month});if(destinations[row.id])savedMonths.add(batch.month);});
+      return '<h4>'+esc(batch.month)+'</h4>'+batch.sheets.map(function(sheet){
+        var skipped={hidden:'隐藏表',auxiliary:'辅助表',not_selected:'未选此表',image_only:'纯图片表',month_not_found:'缺少对应月份标题',weekly_sections_skipped:'多个周区块待核对'};
+        return '<p>'+esc(sheet.name)+' · 识别 '+sheet.rows+' 项 · 预览待分配 '+sheet.pending+' 项'+(sheet.reason?' · '+esc(skipped[sheet.reason] || sheet.reason):'')+'</p>';
+      }).join('')+batch.warnings.map(function(w){return '<p>'+esc([w.source?.sheet,w.source?.cell,w.message || w.code].filter(Boolean).join(' · '))+'</p>';}).join('');
+    }).join('');
+    var perPage=40,page=Math.min(state.detailPage || 0,Math.max(0,Math.ceil(allRows.length/perPage)-1));
+    var rows=allRows.slice(page*perPage,(page+1)*perPage).map(function(info){
+      var row=info.row,target=destinations[row.id],outcome=target?[target.plan?'月计划':'',target.summary?'月度汇总':'',target.line,target.owner_name || target.owner_id,target.edited?'保存时已更正事项字段':''].filter(Boolean).join(' · '):
+        entry.saved_at?(savedMonths.has(info.month)?'该行未选入保存':'该月未选入保存'):row.owner_id?'预览已匹配':row.match==='ambiguous'?'同专业多位提报人，待确认':'未匹配到唯一授权提报人';
+      return '<tr><td>'+esc(info.month)+'</td><td>'+esc(row.sheet+' · '+row.cell)+(row.refs?.length?' <small>'+esc(row.refs.join('、'))+'</small>':'')+'</td><td>'+esc(row.line || '专业待确认')+'</td><td>'+esc(outcome)+'</td></tr>';
+    }).join('');
+    return '<article class="admin-plan-batch"><h4>'+esc(entry.file_name)+' · '+esc(diagnosticStatus(entry))+'</h4><p>诊断号 '+esc(entry.id)+'</p><p>文件 SHA256 '+esc(entry.file_sha256)+'</p>'
+      +(entry.operation_id?'<p>保存批次 '+esc(entry.operation_id)+'</p>':'')+(entry.failure_code?'<p>失败原因 '+esc([entry.preview.reason,entry.failure_code].filter(Boolean).join(' · '))+'</p>':'')+sheets
+      +(entry.preview.unassigned || []).map(function(region){return '<p>'+esc(region.sheet)+' · '+esc(regionBounds(region.bounds))+' · 月份未明确</p>';}).join('')
+      +(rows?'<div class="admin-plan-scroll"><table><thead><tr><th>原表月份</th><th>工作表与单元格</th><th>识别专业</th><th>处理结果</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'')
+      +(allRows.length>perPage?'<button type="button" class="btn ghost" onclick="AdminPlans.diagnosticPage(-1)"'+(page===0?' disabled':'')+'>上一页来源</button> 第 '+(page+1)+' 页 <button type="button" class="btn ghost" onclick="AdminPlans.diagnosticPage(1)"'+((page+1)*perPage>=allRows.length?' disabled':'')+'>下一页来源</button>':'')+'</article>';
+  }
+  function diagnosticsHtml(state) {
+    var page=state.diagnosticPage || 0,disabled=state.diagnosticLoading?' disabled':'';
+    return '<section class="admin-plan-batches" aria-label="Excel 导入诊断"><h3>Excel 导入诊断</h3><button type="button" class="btn" onclick="AdminPlans.loadDiagnostics(0)"'+disabled+'>查看本项目本月预览</button> '
+      +'<label>诊断号 <input id="admin-diagnostic-id" maxlength="36"></label> <button type="button" class="btn" onclick="AdminPlans.findDiagnostic()"'+disabled+'>按号查询</button>'
+      +(state.diagnosticError?'<p class="notice err" role="alert">'+esc(state.diagnosticError)+'</p>':'')
+      +(state.diagnosticLoading?'<p role="status">正在读取诊断记录…</p>':'')
+      +(state.diagnostics?state.diagnostics.length?state.diagnostics.map(function(entry){
+        return '<p><button type="button" class="btn ghost" onclick="AdminPlans.loadDiagnostics(0,'+esc(JSON.stringify(entry.id))+')">'+esc(entry.file_name)+'</button> · '+esc(new Date(entry.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+' · '+esc(diagnosticStatus(entry))+'</p>';
+      }).join(''):'<p>本项目在所选月暂无 Excel 预览记录。</p>':'')
+      +(page || state.hasMoreDiagnostics?'<button type="button" class="btn ghost" onclick="AdminPlans.loadDiagnostics('+(page-1)+')"'+(page===0?' disabled':'')+'>上一页诊断</button> <button type="button" class="btn ghost" onclick="AdminPlans.loadDiagnostics('+(page+1)+')"'+(!state.hasMoreDiagnostics?' disabled':'')+'>下一页诊断</button>':'')
+      +diagnosticDetails(state)+'</section>';
+  }
   function historyHtml() {
     if(!project)return '<div class="admin-plan-empty">请先选择项目和月份，查看保存记录并撤回整批导入。</div>';
     var state=historyState();
-    return '<section class="admin-plan-batches" aria-label="保存批次与撤回"><div class="admin-plans-heading"><h3>导入 / 保存记录与撤回</h3><button type="button" class="btn ghost" onclick="AdminPlans.loadBatches()"'+(busy || state.loading?' disabled':'')+'>'+(state.loading?'读取中…':'重新读取保存批次')+'</button></div><p class="muted">按所选项目和月份查找记录；同一次保存的其他月份、专业和汇总也会一起撤回。新建内容撤销，追加或替换的内容恢复到保存前；当前或历史周报、完成／延期申报引用，以及后续修改都会阻止整批撤回。</p>'
+    return diagnosticsHtml(state)+'<section class="admin-plan-batches" aria-label="保存批次与撤回"><div class="admin-plans-heading"><h3>导入 / 保存记录与撤回</h3><button type="button" class="btn ghost" onclick="AdminPlans.loadBatches()"'+(busy || state.loading?' disabled':'')+'>'+(state.loading?'读取中…':'重新读取保存批次')+'</button></div><p class="muted">按所选项目和月份查找记录；同一次保存的其他月份、专业和汇总也会一起撤回。新建内容撤销，追加或替换的内容恢复到保存前；当前或历史周报、完成／延期申报引用，以及后续修改都会阻止整批撤回。</p>'
       +(state.error?'<p class="notice err" role="alert">'+esc(state.error)+'</p>':'')
       +(!state.loaded?'<p class="admin-plan-empty">'+(state.loading?'正在读取保存记录…':'点击“重新读取保存批次”查看记录。')+'</p>':!state.rows.length?'<p class="admin-plan-empty">该项目在所选月份没有管理员保存批次。</p>':state.rows.map(function(row,index){var date=new Date(row.created_at);return '<article class="admin-plan-batch" data-operation-id="'+esc(row.operation_id)+'"><div class="admin-plans-heading"><b>'+esc(Number.isNaN(date.getTime())?row.created_at:date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}))+' · '+esc(row.actor_name || '管理员')+'</b><button type="button" class="btn ghost admin-plan-withdraw" onclick="AdminPlans.withdrawBatch('+index+')"'+(busy || state.loading || !row.can_withdraw || row.withdrawn?' disabled':'')+'>'+(row.withdrawn?'本批次已撤回':'撤回整批')+'</button></div><p class="admin-plan-batch-range">'+esc(batchDescription(row))+'</p>'+(row.blockers && row.blockers.length?'<p class="admin-plan-error">'+row.blockers.map(esc).join('<br>')+'</p>':'<p class="muted">可撤回；点击后还会再次核对最新版本及引用。</p>')+'<details><summary>查看完整撤回范围（'+(row.records || []).length+' 份内容）</summary>'+(row.records || []).map(function(record){return '<p>'+esc(record.month)+' · '+esc(record.line)+' · '+esc(record.owner_name)+' · '+(record.kind==='plan'?'月计划':'月度汇总')+' · '+record.items+' 项</p>';}).join('')+'</details></article>';}).join(''))
       +'<div class="admin-plan-savebar"><button type="button" class="btn ghost" onclick="AdminPlans.loadBatches('+(state.page-1)+')"'+(busy || state.loading || state.page===0?' disabled':'')+'>上一页记录</button><span>第 '+(state.page+1)+' 页</span><button type="button" class="btn ghost" onclick="AdminPlans.loadBatches('+(state.page+1)+')"'+(busy || state.loading || !state.hasMore?' disabled':'')+'>下一页记录</button></div></section>';
@@ -613,7 +696,14 @@
     var record=savedCurrent(entry);if(!record)return '该记录已发生变化，请重新读取后核对；当前输入保留。';
     return entry.kind==='plan' && record.editable!==true?record.lock_reason || '已有周报或完成／延期申报引用，不能修改。':'';
   }
-  function savedItems(kind,record) { return (record.items || []).map(function(item,index){return kind==='plan'?itemFromPlan(record,item,index):copy(item);}); }
+  function savedItems(kind,record) {
+    return (record.items || []).map(function(item,index){
+      if(kind==='plan')return itemFromPlan(record,item,index);
+      var row=cfg.richCopy(item,copy(item),{mod:'mod',name:'name',progress:'progress'});
+      delete row.rich_text;
+      return row;
+    });
+  }
   function openSaved(kind,id) {
     if(!allowed() || busy || mode!=='saved' || !['plan','summary'].includes(kind))return false;
     flush();var record=savedRecords(kind).find(function(value){return value.id===id;});if(!record)return false;
@@ -635,7 +725,7 @@
     var summary=entry.kind==='summary',rows=entry.items.filter(function(row){return String(row.name || '').trim() || String(row.mod || '').trim() || row.due || summary && String(row.progress || '').trim();});
     if(!summary && !rows.length || rows.some(function(row){return !String(row.name || '').trim();})){error=summary?'每项月度汇总都需要事项内容。':'月计划至少保留一项，每项都需要事项内容。';render();return false;}
     var value,payload={plans:[]};
-    if(summary){value={project_id:entry.target.project_id,report_scope_id:entry.target.report_scope_id || null,line:entry.target.line,owner_id:entry.target.owner_id,month:month,expected_summary_id:entry.expected,items:rows.map(function(row){var item={mod:String(row.mod || ''),name:String(row.name || ''),due:row.due || '',progress:String(row.progress || '')};if(row.source_id)item.source_id=row.source_id;return item;})};payload.summaries=[value];}
+    if(summary){value={project_id:entry.target.project_id,report_scope_id:entry.target.report_scope_id || null,line:entry.target.line,owner_id:entry.target.owner_id,month:month,expected_summary_id:entry.expected,items:rows.map(function(row){return summaryItem(row,row.source_id);})};payload.summaries=[value];}
     else{value=planPayload(entry.target,rows,entry.expected);payload.plans=[value];}
     if(!global.confirm('确认修改 '+month+' · '+entry.target.line+' · '+(entry.target.owner_name || entry.target.confirmed_name || entry.target.owner_id)+' 的'+(summary?'月度完成汇总':'月计划')+'？\n原版本留档，本操作不会提交周报或执行完成审核。'))return false;
     var fingerprint=JSON.stringify(payload);if(!operation || operation.fingerprint!==fingerprint)operation={id:uuid(),fingerprint:fingerprint};payload.operation_id=operation.id;
@@ -663,15 +753,15 @@
     html+='<section id="admin-plan-saved-editor" tabindex="-1"><h3>'+esc(month)+' · '+esc(entry.target.line)+' · '+esc(entry.target.owner_name || entry.target.confirmed_name || entry.target.owner_id)+' · '+(summary?'修改月度完成汇总':'修改月计划')+'</h3>'+(lock?'<p class="admin-plan-locked">'+esc(lock)+'</p>':'');
     if(changed)html+='<p class="notice warn" role="alert">服务器记录版本已变化，当前输入保留，请核对后再保存。<button type="button" class="btn ghost sm" onclick="AdminPlans.savedLatest()"'+(busy?' disabled':'')+'>载入最新内容，保留原输入副本</button></p>';
     if(entry.recovery)html+='<details class="notice"><summary>载入前的未保存输入副本</summary>'+entry.recovery.map(function(row){return '<p>'+esc(row.mod)+' · '+esc(row.due)+'</p><div>'+(cfg.richItem && !summary?cfg.richItem(row,'name',row.name):esc(row.name))+'</div><p>'+esc(row.progress || '')+'</p>';}).join('')+'</details>';
-    html+='<div class="admin-plan-scroll"><table class="admin-plan-grid admin-plan-manual'+(summary?' has-progress':'')+'"><thead><tr><th>模块或工作类别</th><th>事项</th><th>计划完成时间</th>'+(summary?'<th>月度完成情况</th>':'')+'<th>操作</th></tr></thead><tbody>'+entry.items.slice(manualPage*pageSize,(manualPage+1)*pageSize).map(function(row,at){var index=manualPage*pageSize+at;return '<tr>'+inputRow(row,index,locked,summary)+(summary?'<td><textarea id="admin_plan_progress_'+index+'" aria-label="第'+(index+1)+'项月度完成情况" maxlength="10000" oninput="AdminPlans.edit('+index+',\'progress\',this.value)"'+(locked?' disabled':'')+'>'+esc(row.progress || '')+'</textarea></td>':'')+'<td><button type="button" class="btn ghost sm" onclick="AdminPlans.savedRemove('+index+')"'+(locked?' disabled':'')+'>删除</button></td></tr>';}).join('')+'</tbody></table></div>'+pager('saved',entry.items.length,manualPage)+'<div class="admin-plan-savebar"><button type="button" class="btn ghost" onclick="AdminPlans.savedAdd()"'+(locked?' disabled':'')+'>＋ 增加事项</button><button type="button" class="btn primary" onclick="AdminPlans.save()"'+(locked || changed?' disabled':'')+'>'+(busy?'保存中…':summary?'保存汇总修改':'保存计划修改')+'</button></div></section>';
+    html+='<div class="admin-plan-scroll"><table class="admin-plan-grid admin-plan-manual'+(summary?' has-progress':'')+'"><thead><tr><th>模块或工作类别</th><th>事项</th><th>计划完成时间</th>'+(summary?'<th>月度完成情况</th>':'')+'<th>操作</th></tr></thead><tbody>'+entry.items.slice(manualPage*pageSize,(manualPage+1)*pageSize).map(function(row,at){var index=manualPage*pageSize+at;return '<tr>'+inputRow(row,index,locked)+(summary?'<td><textarea data-rich id="admin_plan_progress_'+index+'" aria-label="第'+(index+1)+'项月度完成情况" maxlength="10000" oninput="AdminPlans.edit('+index+',\'progress\',this.value)"'+(locked?' disabled':'')+'>'+esc(row.progress || '')+'</textarea></td>':'')+'<td><button type="button" class="btn ghost sm" onclick="AdminPlans.savedRemove('+index+')"'+(locked?' disabled':'')+'>删除</button></td></tr>';}).join('')+'</tbody></table></div>'+pager('saved',entry.items.length,manualPage)+'<div class="admin-plan-savebar"><button type="button" class="btn ghost" onclick="AdminPlans.savedAdd()"'+(locked?' disabled':'')+'>＋ 增加事项</button><button type="button" class="btn primary" onclick="AdminPlans.save()"'+(locked || changed?' disabled':'')+'>'+(busy?'保存中…':summary?'保存汇总修改':'保存计划修改')+'</button></div></section>';
     return html+'</section>';
   }
   function options(values,selected,empty,label) { return '<option value="">'+esc(empty)+'</option>'+values.map(function(row){var value=typeof row==='string'?row:row.value,text=typeof row==='string'?row:row.label;return '<option value="'+esc(value)+'"'+(selected===value?' selected':'')+'>'+esc(label?label(row):text)+'</option>';}).join(''); }
   function targetOptions(selected,assignedLine) { return options(currentTargets().map(function(target){return {value:targetKey(target),label:target.line+' · '+target.owner_name};}),selected,'请选择专业 / 提报人')+unassignedProfessions().map(function(entry){return '<option value="'+esc(JSON.stringify(['unassigned-profession',project,entry.line]))+'" disabled'+(!selected && assignedLine===entry.line?' selected':'')+'>'+esc(professionLabel(entry.line))+'</option>';}).join(''); }
-  function inputRow(row,index,locked,plain) {
-    var disabled=locked?' disabled':'',rich=plain?'':' data-rich';
-    return '<td><textarea'+rich+' id="admin_plan_mod_'+index+'" aria-label="第'+(index+1)+'项模块" oninput="AdminPlans.edit('+index+',\'mod\',this.value)"'+disabled+'>'+esc(row.mod)+'</textarea></td>'
-      +'<td><textarea'+rich+' id="admin_plan_name_'+index+'" aria-label="第'+(index+1)+'项事项" oninput="AdminPlans.edit('+index+',\'name\',this.value)"'+disabled+'>'+esc(row.name)+'</textarea></td>'
+  function inputRow(row,index,locked) {
+    var disabled=locked?' disabled':'';
+    return '<td><textarea data-rich id="admin_plan_mod_'+index+'" aria-label="第'+(index+1)+'项模块" oninput="AdminPlans.edit('+index+',\'mod\',this.value)"'+disabled+'>'+esc(row.mod)+'</textarea></td>'
+      +'<td><textarea data-rich id="admin_plan_name_'+index+'" aria-label="第'+(index+1)+'项事项" oninput="AdminPlans.edit('+index+',\'name\',this.value)"'+disabled+'>'+esc(row.name)+'</textarea></td>'
       +'<td><input type="date" id="admin_plan_due_'+index+'" aria-label="第'+(index+1)+'项完成时间" value="'+esc(row.due)+'" oninput="AdminPlans.edit('+index+',\'due\',this.value)"'+disabled+'></td>';
   }
   function page(kind,delta) {
@@ -713,6 +803,22 @@
     var entries=unassignedProfessions();if(!entries.length)return '';
     return '<section class="admin-plan-summary" aria-label="项目待分配专业"><h3>项目专业</h3><div class="admin-plan-summary-grid">'+entries.map(function(entry){return '<button type="button" class="admin-plan-summary-card has-pending" aria-pressed="'+(aiState().filterLine===entry.line)+'" onclick="AdminPlans.filterPreview(\'line\','+esc(JSON.stringify(entry.line))+')"><b>'+esc(professionLabel(entry.line))+'</b><span>0 项计划</span></button>';}).join('')+'</div><p class="muted">尚未分配系统提报人，目录选择仅用于查看，不改变已有计划或预览。</p></section>';
   }
+  function workbookSheetsHtml() {
+    var sheets=imported.sheets;
+    if(!sheets.length)return '';
+    var missingHeaders=new Set(imported.warnings.filter(function(warning){return warning.code==='headers_not_found' && warning.source;}).map(function(warning){return warning.source.sheet;}));
+    var skipped={hidden:'隐藏工作表，已跳过',auxiliary:'辅助工作表，已跳过',not_selected:'未选择此工作表',image_only:'仅含内嵌图片，请查阅原表'};
+    var withoutRows=sheets.filter(function(sheet){return !sheet.rows && sheet.state==='visible' && (!skipped[sheet.reason] || sheet.reason==='image_only');}).length;
+    var results=sheets.map(function(sheet){
+      var months=Array.from(new Set((sheet.month_blocks || []).map(function(block){return block.month;})));
+      var result=sheet.rows?sheet.rows+' 项':skipped[sheet.reason];
+      if(!result && sheet.reason==='month_not_found')result=months.length?'正文只识别到 '+months.join('、')+' 的月份标题':'正文未识别到月份标题';
+      if(!result && sheet.reason==='weekly_sections_skipped')result='有多个周计划区块，请核对月度来源';
+      if(!result)result=missingHeaders.has(sheet.name)?'所选月份未识别到事项表头':'所选月份未读到有效事项';
+      return '<li><b>'+esc(sheet.name)+'</b> · '+esc(result)+'</li>';
+    });
+    return '<details class="admin-plan-file-notes"><summary>工作表识别结果'+(withoutRows?' · '+withoutRows+' 张表未读到所选月份事项':' · '+sheets.length+' 张表')+'</summary><ul>'+results.join('')+'</ul></details>';
+  }
   function previewHtml() {
     if(!imported)return unassignedDirectoryHtml()+'<div class="admin-plan-empty">'+(mode==='ai'?'<b>尚未生成导入预览</b><p>选择项目和月份，上传 Excel 后点击“开始识别”，这里会显示表内各专业事项。这不表示 Excel 内容为空。</p>':'上传 Excel 后先生成预览，确认归属与内容后才会写入。')+'</div>';
     var isAI=mode==='ai',state=aiState(),batch=currentBatch(),editing=(!isAI || advanced && !state.saved) && !(batch && batch.saved);
@@ -720,14 +826,15 @@
     var planBlocked=groups.some(function(group){var plan=existing(group.target);return plan && (plan.editable!==true || !importChoices.has(group.key));});
     var visible=filteredRows();previewPage=Math.min(previewPage,Math.max(0,Math.ceil(visible.length/pageSize)-1));
     editorContext={key:contextKey(),rows:imported.rows};
-    return '<p class="notice" role="status">'+(batch && batch.saved?'本次月份内容已保存，可核对保存时的预览。':isAI && state.saved?'本次已导入 '+state.savedCount+' 份月计划，可核对已保存内容。':'仅预览，尚未写入任何计划。')+esc(imported.file_name)+' · '+imported.rows.length+' 项 · 已选择 '+selected+' 项 · 待分配 '+unresolved+' 项</p>'
+    return '<p class="notice" role="status">'+(batch && batch.saved?'本次月份内容已保存，可核对保存时的预览。':isAI && state.saved?'本次已导入 '+state.savedCount+' 份月计划，可核对已保存内容。':'仅预览，尚未写入任何计划。')+esc(imported.file_name)+' · '+imported.rows.length+' 项 · 已选择 '+selected+' 项 · 待分配 '+unresolved+' 项'+(imported.diagnostic_id?' · 诊断号 '+esc(imported.diagnostic_id):'')+'</p>'
+      +(isAI?'':workbookSheetsHtml())
       +summaryHtml()+professionMappingsHtml()+(isAI?assignmentsHtml()+assignmentReviewHtml()+aiRecoveryHtml()+aiCoverageHtml()+aiRegionsHtml():'')
       +(imported.warnings.length?'<details class="admin-plan-file-notes"><summary>'+(isAI?'未导入源行与识别提示':'文件识别提示')+' '+imported.warnings.length+' 条</summary><ul>'+imported.warnings.map(function(warning){var ref=warning.source;return '<li>'+esc(warning.message || warning)+(ref?'（'+esc([ref.sheet,ref.cell || ref.row].filter(Boolean).join(' · '))+'）':'')+'</li>';}).join('')+'</ul></details>':'')
       +(isAI?'<div class="admin-plan-preview-heading"><h3>所有专业合并预览</h3><button type="button" class="btn ghost sm" onclick="AdminPlans.toggleAdvanced()" aria-expanded="'+advanced+'"'+(busy || state.saved?' disabled':'')+'>'+(advanced?'收起手动纠正':'展开手动纠正')+'</button></div>':'')
       +(isAI && state.manualDirty?'<p id="admin-plan-manual-apply" class="notice warn" tabindex="-1">手动纠正尚未应用，原 AI 预览仍保留。<button type="button" class="btn" onclick="AdminPlans.reviseAI(false)"'+(busy?' disabled':'')+'>应用手动纠正</button></p>':'')
       +(editing?'<h3>按专业批量分配</h3><div class="admin-plan-map">'+hints.map(function(group,index){var keys=Array.from(new Set(group.rows.map(function(row){return row.target_key;})));return '<article><label>'+esc(group.label)+' · '+group.rows.length+' 项<select aria-label="'+esc(group.label)+'批量归属" onchange="AdminPlans.mapGroup('+index+',this.value)"'+(busy?' disabled':'')+'>'+targetOptions(keys.length===1?keys[0]:'')+'</select></label></article>';}).join('')+'</div>':'')
       +('<div class="admin-plan-preview-filters"><label>查看专业<select id="admin-plan-filter-line" onchange="AdminPlans.filterPreview(\'line\',this.value)"'+(busy?' disabled':'')+'>'+options(professionGroups().map(function(group){return {value:group.line,label:professionLabel(group.line)};}),state.filterLine,'全部专业')+'</select></label><label class="admin-plan-pending-filter"><input id="admin-plan-filter-pending" type="checkbox" onchange="AdminPlans.filterPreview(\'pending\',this.checked)"'+(state.onlyPending?' checked':'')+(busy?' disabled':'')+'>只看待确认</label><span class="muted">显示 '+visible.length+' / '+imported.rows.length+' 项；筛选不改变导入范围</span></div>')
-      +'<div id="admin-plan-preview" class="admin-plan-scroll" tabindex="-1"><table class="admin-plan-grid admin-plan-preview'+(!editing?' is-readonly':'')+'"><thead><tr><th>导入</th><th>来源 / 说明</th><th>专业 / 提报人</th><th>模块</th><th>事项</th><th>完成时间</th>'+(batch?'<th>原表完成情况 / 月度反馈</th>':'')+'<th>待核对</th></tr></thead><tbody>'+visible.slice(previewPage*pageSize,(previewPage+1)*pageSize).map(function(entry){var row=entry.row,index=entry.index,issue=rowIssue(row),target=targetForRow(row);return '<tr'+(!row.included?' class="admin-plan-excluded"':'')+'><td><input type="checkbox" aria-label="导入第'+(index+1)+'项"'+(row.included?' checked':'')+(busy || !editing?' disabled':'')+' onchange="AdminPlans.include('+index+',this.checked)"></td><td class="admin-plan-source">'+sourceHtml(row)+'</td><td>'+(editing?'<select aria-label="第'+(index+1)+'项专业及提报人" onchange="AdminPlans.setMapping('+index+',this.value)"'+(busy?' disabled':'')+'>'+targetOptions(row.target_key,row.assigned_line)+'</select>':target?esc(target.line)+'<br><b>'+esc(target.owner_name)+'</b>':'<span class="admin-plan-error">'+esc(rowLine(row))+'<br>待确认提报人</span>')+'</td>'+(editing?inputRow(row,index,busy):'<td>'+richRow(row,'mod')+'</td><td>'+richRow(row,'name')+'</td><td>'+esc(row.due || '未设日期')+'</td>')+(batch?'<td>'+(editing?'<textarea aria-label="第'+(index+1)+'项月度完成情况" oninput="AdminPlans.edit('+index+',\'progress\',this.value)"'+(busy?' disabled':'')+'>'+esc(row.progress || '')+'</textarea>':esc(row.progress || '原表未填写'))+'</td>':'')+'<td><div class="admin-plan-row-issue">'+esc(issue)+'</div></td></tr>';}).join('')+'</tbody></table>'+(visible.length?'':'<p class="admin-plan-empty">当前筛选下没有事项，完整预览仍保留。</p>')+'</div>'+pager('excel',visible.length,previewPage)
+      +'<div id="admin-plan-preview" class="admin-plan-scroll" tabindex="-1"><table class="admin-plan-grid admin-plan-preview'+(!editing?' is-readonly':'')+'"><thead><tr><th>导入</th><th>来源 / 说明</th><th>专业 / 提报人</th><th>模块</th><th>事项</th><th>完成时间</th>'+(batch?'<th>原表完成情况 / 月度反馈</th>':'')+'<th>待核对</th></tr></thead><tbody>'+visible.slice(previewPage*pageSize,(previewPage+1)*pageSize).map(function(entry){var row=entry.row,index=entry.index,issue=rowIssue(row),target=targetForRow(row);return '<tr'+(!row.included?' class="admin-plan-excluded"':'')+'><td><input type="checkbox" aria-label="导入第'+(index+1)+'项"'+(row.included?' checked':'')+(busy || !editing?' disabled':'')+' onchange="AdminPlans.include('+index+',this.checked)"></td><td class="admin-plan-source">'+sourceHtml(row)+'</td><td>'+(editing?'<select aria-label="第'+(index+1)+'项专业及提报人" onchange="AdminPlans.setMapping('+index+',this.value)"'+(busy?' disabled':'')+'>'+targetOptions(row.target_key,row.assigned_line)+'</select>':target?esc(target.line)+'<br><b>'+esc(target.owner_name)+'</b>':'<span class="admin-plan-error">'+esc(rowLine(row))+'<br>待确认提报人</span>')+'</td>'+(editing?inputRow(row,index,busy):'<td>'+richRow(row,'mod')+'</td><td>'+richRow(row,'name')+'</td><td>'+esc(row.due || '未设日期')+'</td>')+(batch?'<td>'+(editing?'<textarea data-rich id="admin_plan_progress_'+index+'" aria-label="第'+(index+1)+'项月度完成情况" oninput="AdminPlans.edit('+index+',\'progress\',this.value)"'+(busy?' disabled':'')+'>'+esc(row.progress || '')+'</textarea>':(row.progress?richRow(row,'progress'):'原表未填写'))+'</td>':'')+'<td><div class="admin-plan-row-issue">'+esc(issue)+'</div></td></tr>';}).join('')+'</tbody></table>'+(visible.length?'':'<p class="admin-plan-empty">当前筛选下没有事项，完整预览仍保留。</p>')+'</div>'+pager('excel',visible.length,previewPage)
       +(groups.length && !(isAI && state.saved)?'<section id="admin-plan-save-range" tabindex="-1"><h3>保存范围</h3><div class="admin-plan-map">'+groups.map(function(group,index){var plan=existing(group.target);return '<article class="admin-plan-existing"><b>'+esc(group.target.line)+' · '+esc(group.target.owner_name)+' · '+group.rows.length+' 项</b>'+(plan?plan.editable!==true?'<span class="admin-plan-error">'+esc(plan.lock_reason || '已有计划已被引用，不允许修改')+'</span>':'<span>已有 '+(plan.items || []).length+' 项计划</span><label>已有计划处理<select aria-label="'+esc(group.target.owner_name)+'已有计划处理" onchange="AdminPlans.choice('+esc(JSON.stringify(group.key))+',this.value)"'+(busy?' disabled':'')+'>'+options([{value:'append',label:'保留已有事项，追加本次事项'},{value:'replace',label:'用本次事项替换未引用计划'}],importChoices.get(group.key) || '','请选择追加或替换')+'</select></label>':'<span class="muted">新建该提报人的月计划</span>')+'</article>';}).join('')+'</div></section>':'')
       +(isAI && !state.saved?blockersHtml():'')
       +'<div class="admin-plan-savebar"><span class="muted">'+(batch?'按上方月份勾选保存；月度汇总与每周填报分别保留。':isAI && state.saved?'已保存本次计划。':'将保存 '+groups.length+' 份月计划，'+selected+' 项已选事项。未勾选项不导入。')+'</span><button type="button" class="btn primary" onclick="AdminPlans.save()"'+((batch?busy || batch.saved:busy || unresolved || !selected || planBlocked || imported.rows.some(function(row){return !!rowIssue(row);}) || isAI && (state.saved || blockers().length))?' disabled':'')+'>'+(busy?'处理中…':batch?batch.saved?'本次已保存':'确认保存所选月份':isAI?state.saved?'本次已导入':'一次确认导入全部计划':'确认保存所选计划')+'</button></div>';
@@ -822,6 +929,7 @@
     batchMonth:batchMonth,batchOption:batchOption,batchRange:batchRange,batchUnknown:batchUnknown,startExcel:startExcel,openSaved:openSaved,savedAdd:savedAdd,savedRemove:savedRemove,savedLatest:savedLatest,
     aiInput:aiInput,aiKey:aiKey,sendAI:sendAI,startAI:startAI,retryAI:function(){return sendAI('请继续整理已上传的整份本月计划，核对全部专业、事项与系统提报人，保留已确认的人工分配；原表工作责任人仅供参考。');},cancelAI:function(){cancelAI();},syncAI:syncAI,reviseAI:reviseAI,selectRegion:selectRegion,toggleAdvanced:toggleAdvanced,continueAI:continueAI,pendingPage:pendingPage,
     chooseAssignment:chooseAssignment,applyAssignment:applyAssignment,confirmProfession:confirmProfession,confirmAllProfessions:confirmAllProfessions,reviewAssignments:reviewAssignments,filterPreview:filterPreview,focusSection:focusSection,
+    loadDiagnostics:loadDiagnostics,diagnosticPage:diagnosticPage,findDiagnostic:function(){var id=document.getElementById('admin-diagnostic-id')?.value.trim();if(id)loadDiagnostics(0,id);},
     loadBatches:loadBatches,withdrawBatch:withdrawBatch,reload:async function(){if(busy)return;flush();var loaded=await load(null,true);if(mode==='history')await loadBatches();return loaded;}};
   if(global.addEventListener)global.addEventListener('beforeunload',function(event){
     if(allowed() && (busy || excelFiles.size || Array.from(savedDrafts.values()).some(function(entry){return entry.dirty || entry.recovery;}) || imported && !imported.saved || Array.from(importDrafts.values()).some(function(entry){return !entry.preview.saved;}) || Array.from(drafts.values()).some(function(entry){return entry.dirty || entry.recovery;}) || Array.from(aiStates.values()).some(function(state){return state.input || state.manualDirty || state.selectedFile;}))){event.preventDefault();event.returnValue='';}

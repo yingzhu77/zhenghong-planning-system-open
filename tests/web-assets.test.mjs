@@ -4,10 +4,22 @@ import { cp, mkdtemp, rm, appendFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { get } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { webAssets } from '../server/web-assets.mjs';
 import { createApp } from '../server/app.mjs';
 
 const webRoot = fileURLToPath(new URL('../web/', import.meta.url));
+function rawGet(url,headers={}) {
+  return new Promise((resolve,reject) => {
+    get(url,{headers},response=>{
+      const chunks=[];
+      response.on('data',chunk=>chunks.push(chunk));
+      response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,body:Buffer.concat(chunks)}));
+      response.on('error',reject);
+    }).on('error',reject);
+  });
+}
 test('public assets use content versions in responsive background sources and preload', async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'planning-assets-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -50,6 +62,34 @@ test('only versioned public assets are immutable; HTML revalidates and APIs stay
   assert.equal(home.headers.get('cache-control'), 'no-cache, max-age=0, must-revalidate');
   const html = await home.text();
   const manifest = JSON.parse(html.match(/id="planning-assets"[^>]*>(.*?)<\/script>/s)[1]);
+  const display = await fetch(base + '/meeting-display.html');
+  assert.equal(display.status, 200);
+  assert.equal(display.headers.get('cache-control'), 'no-cache, max-age=0, must-revalidate');
+  assert.equal(await display.text(), await (await fetch(base + manifest['meeting-display.html'])).text());
+  const stale = await fetch(base + '/assets/0000000000000000/meeting-display.html', { redirect: 'manual' });
+  assert.equal(stale.status, 302);
+  assert.equal(stale.headers.get('location'), '/meeting-display.html');
+  assert.equal(stale.headers.get('cache-control'), 'no-store');
+  let hashesAtRequestTime = 0;
+  const etag = app.get('etag fn');
+  app.set('etag', (body, encoding) => {
+    hashesAtRequestTime++;
+    return etag(body, encoding);
+  });
+  for (const url of ['/',manifest['app.js']]) {
+    const plain=await rawGet(base+url,{'Accept-Encoding':'gzip;q=0, identity'});
+    const zipped=await rawGet(base+url,{'Accept-Encoding':'gzip'});
+    assert.equal(plain.status,200);
+    assert.equal(zipped.status,200);
+    assert.equal(plain.headers['content-encoding'],undefined);
+    assert.equal(zipped.headers['content-encoding'],'gzip');
+    assert.equal(zipped.headers.vary,'Accept-Encoding');
+    assert.deepEqual(gunzipSync(zipped.body),plain.body);
+    assert.ok(zipped.body.length<plain.body.length*.4);
+    assert.notEqual(zipped.headers.etag,plain.headers.etag);
+    assert.equal((await rawGet(base+url,{'Accept-Encoding':'gzip','If-None-Match':zipped.headers.etag})).status,304);
+    assert.equal((await rawGet(base+url,{'Accept-Encoding':'identity','If-None-Match':zipped.headers.etag})).status,200);
+  }
   for (const url of Object.values(manifest)) {
     const response = await fetch(base + url);
     assert.equal(response.status, 200, url);
@@ -58,6 +98,7 @@ test('only versioned public assets are immutable; HTML revalidates and APIs stay
     const cached = await fetch(base + url, { headers: { 'if-none-match': response.headers.get('etag'), 'cache-control': 'max-age=0' } });
     assert.equal(cached.status, 304);
   }
+  assert.equal(hashesAtRequestTime, 0, 'static responses reuse their representation-specific validators');
   for (const url of ['/api/health', '/api/auth/session', '/api/files/missing']) {
     const response = await fetch(base + url);
     assert.equal(response.headers.get('cache-control'), 'no-store', url);

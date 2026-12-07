@@ -7,16 +7,18 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'web', 'app.js'), 'utf8');
+const RICH_TEXT = fs.readFileSync(path.join(__dirname, '..', 'web', 'rich-text.js'), 'utf8');
 const REPORTER_TASKS = fs.readFileSync(path.join(__dirname, '..', 'web', 'reporter-tasks.js'), 'utf8');
 const COMPLETION_REVIEW = fs.readFileSync(path.join(__dirname, '..', 'web', 'completion-review.js'), 'utf8');
 const REPORT_ATTACHMENTS = fs.readFileSync(path.join(__dirname, '..', 'web', 'report-attachments.js'), 'utf8');
 const REPORTER_ARCHIVE = fs.readFileSync(path.join(__dirname, '..', 'web', 'reporter-archive.js'), 'utf8');
 const ADMIN_ARCHIVE = fs.readFileSync(path.join(__dirname, '..', 'web', 'admin-archive.js'), 'utf8');
+const PROJECT_ARCHIVE = fs.readFileSync(path.join(__dirname, '..', 'web', 'project-archive.js'), 'utf8');
+const PROJECT_LIBRARY = fs.readFileSync(path.join(__dirname, '..', 'web', 'project-library.js'), 'utf8');
 const PLANNING_WINDOWS = fs.readFileSync(path.join(__dirname, '..', 'web', 'planning-windows.js'), 'utf8');
 const BASELINE_CORE = fs.readFileSync(path.join(__dirname, '..', 'web', 'baseline-core.js'), 'utf8');
 const OVERVIEW_MEETINGS = fs.readFileSync(path.join(__dirname, '..', 'web', 'overview-meetings.js'), 'utf8');
 const COMPLETION_STATISTICS = fs.readFileSync(path.join(__dirname, '..', 'web', 'completion-statistics.js'), 'utf8');
-const COORDINATION_WORKBENCH = fs.readFileSync(path.join(__dirname, '..', 'web', 'coordination-workbench.js'), 'utf8');
 const MONTHLY_PLANS = fs.readFileSync(path.join(__dirname, '..', 'web', 'monthly-plans.js'), 'utf8');
 const MONTHLY_SUMMARIES = fs.readFileSync(path.join(__dirname, '..', 'web', 'monthly-summaries.js'), 'utf8');
 const PROJECT_PLAN_STATISTICS = fs.readFileSync(path.join(__dirname, '..', 'web', 'project-plan-statistics.js'), 'utf8');
@@ -39,6 +41,9 @@ function weekRange(d) {
 }
 const SHANGHAI_TODAY = new Date(new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) + 'T12:00:00');
 const PERIOD = '第' + isoWeek(SHANGHAI_TODAY) + '周（' + weekRange(SHANGHAI_TODAY) + '）';
+const reportSunday = new Date(SHANGHAI_TODAY);
+reportSunday.setUTCDate(reportSunday.getUTCDate()+7-(reportSunday.getUTCDay() || 7));
+const OVERVIEW_MONTH = reportSunday.toISOString().slice(0,7);
 
 function makeEl(id) {
   const e = {
@@ -97,6 +102,7 @@ const DB = {
       next_items: ['完成西地块封样', '完成 1# 楼龙骨安装'],
       self_speed: '滞后', self_effect: '达标',
       biz: {
+        monthly_plan_month: OVERVIEW_MONTH,
         nodes: [
           { name: '东地块地上主体结构封顶', plan: '2026-02-17', prog: '已封顶，==屋面临近完成==', is_key: true },
           { name: '西地块地下结构封顶', plan: '2026-10-25', prog: '西区土方完成 80%', is_key: false }
@@ -159,15 +165,16 @@ function run(role, options = {}) {
       : role === 'pzo'
         ? [{ user_id: 'u-pzo', name: '项目总', role: 'pzo', status: 'approved', project_id: options.pzoResidential ? 'p1' : 'p3' }]
       : role === 'pm-com'
-        ? [{ user_id: 'u-pm2', name: '示例土建负责人', role: 'pm', status: 'approved', project_id: 'p3', biz_line: '土建工程（东地块）', discipline: '工程' }]
+        ? [{ user_id: 'u-pm2', name: '示例土建负责人', role: 'pm', status: 'approved', project_id: options.commercialProject || 'p3', biz_line: '土建工程（东地块）', discipline: '工程' }]
         : [{ user_id: 'u-pm', name: '示例住宅经理', role: 'pm', status: 'approved', project_id: 'p1' }];
   if (options.profileMissing) DB.profiles = [];
   if (options.pmDiscipline && role === 'pm') DB.profiles[0].discipline = options.pmDiscipline;
   DB.project_members = role === 'pzo'
     ? [{ user_id: 'u-pzo', project_id: options.pzoResidential ? 'p1' : 'p3', role_in_project: 'pzo' }]
     : role === 'pm-com'
-    ? [{ user_id: 'u-pm2', project_id: 'p3', role_in_project: 'pm' }]
+    ? [{ user_id: 'u-pm2', project_id: options.commercialProject || 'p3', role_in_project: 'pm' }]
     : [{ user_id: 'u-pm', project_id: 'p1', role_in_project: 'pm' }];
+  for (const project_id of options.extraProjectIds || []) DB.project_members.push({user_id:'u-pm',project_id,role_in_project:'pm'});
 
   const root = makeEl('root');
   const body = makeEl('body');
@@ -192,18 +199,19 @@ function run(role, options = {}) {
     reads.push(table);
     const rows = table === 'milestones' ? (DB[table] || []).concat([
       {id: 9001, project_id: 'p1', name: '当周住宅基准节点', is_key: true, discipline: '工程', line: '工程',
-        plan_date: sandbox.PlanningWindows.addDays(sandbox.PlanningWindows.periodStart(PERIOD), 3), forecast_date: '2027-05-25', note: '住宅基准原说明'},
+        plan_date: SHANGHAI_TODAY.toISOString().slice(0,10), forecast_date: '2027-05-25', note: '住宅基准原说明'},
       {id: 9002, project_id: 'p3', name: '当周商业基准节点', is_key: false, biz_line: '土建工程（东地块）', line: '工程',
-        plan_date: sandbox.PlanningWindows.addDays(sandbox.PlanningWindows.periodStart(PERIOD), 3), forecast_date: '2027-05-25', note: '商业基准原说明'}
+        plan_date: SHANGHAI_TODAY.toISOString().slice(0,10), forecast_date: '2027-05-25', note: '商业基准原说明'}
     ]) : DB[table] || [];
     let insertedRows;
+    const filters=[];
     const obj = {
-      select() { return obj; }, eq() { return obj; }, order() { return obj; }, limit() { return obj; },
+      select() { return obj; }, eq(field,value) { filters.push([field,value]);return obj; }, order() { return obj; }, limit() { return obj; },
       insert(row) { writes.push({ table, operation: 'insert', row }); insertedRows = [{ user_id: uid, ...row }]; return obj; },
       update() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
       delete() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
       upsert() { return Promise.resolve({ data: [rows[0] || {}], error: null }); },
-      then(res) { return Promise.resolve({ data: insertedRows || rows, error: null }).then(res); }
+      then(res) { return Promise.resolve({ data: insertedRows || rows.filter(row=>filters.every(([field,value])=>row[field]===value)), error: null }).then(res); }
     };
     return obj;
   }
@@ -212,6 +220,15 @@ function run(role, options = {}) {
     localStorage: {getItem: key => drafts.get(key) || null, setItem: (key, value) => drafts.set(key, String(value)), removeItem: key => drafts.delete(key)},
     fetch: async (url, init) => {
       requests.push(url);
+      if (url==='/api/meeting-data/periods' || url==='/api/meeting-data/rows') {
+        const query=JSON.parse(init.body),ids=query.project_ids,windows=sandbox.PlanningWindows;
+        const canSee=row=>(!ids || ids.includes(row.project_id)) && (role!=='pzo' || DB.project_members.some(member=>member.user_id===uid && member.project_id===row.project_id));
+        const week=row=>windows.periodStart(row.scope_week || row.period,row.submitted_at);
+        const records=DB.reports.filter(row=>canSee(row) && row.submitted_at);
+        if(url.endsWith('/periods'))return {ok:true,json:async()=>({data:records.map(row=>({week:week(row),period:row.period}))})};
+        const selected=records.filter(row=>week(row)===query.week),plans=(DB.monthly_plans || []).filter(row=>canSee(row) && query.plan_months?.includes(row.plan_month.slice(0,7)));
+        return {ok:true,json:async()=>({data:{reports:selected,plans,summaries:[],professions:[]}})};
+      }
       if (url === '/api/project-people/list') {
         const projectId = JSON.parse(init.body).project_id;
         const people = DB.profiles.filter(person => person.status === 'approved' &&
@@ -233,12 +250,21 @@ function run(role, options = {}) {
           filters, options: {projects, groups: projects.map(project => project.display_group || project.name), disciplines: [], levels: []}, rows: [], projects: [],
           totals: {total: 0, completed: 0, incomplete: 0, group_count: 0, project_count: 0}}, error: null})};
       }
-      if(url.startsWith('/api/monthly-summaries?month=') || url==='/api/commercial-module-grants')return {ok:true,json:async()=>({data:[]})};
+      if(url.startsWith('/api/monthly-summaries?month=') || ['/api/commercial-module-grants','/api/project-reporting-grants','/api/personnel-directory'].includes(url))return {ok:true,json:async()=>({data:[]})};
+      if(url==='/api/personnel-admin-access')return {ok:true,json:async()=>({data:{projects:[]}})};
+      if(url==='/api/project-archive/projects')return {ok:true,json:async()=>({data:role==='president' || role==='ops' ? DB.projects : DB.projects.filter(project=>DB.project_members.some(member=>member.user_id===uid && member.project_id===project.id))})};
+      if(url==='/api/project-archive/list')return {ok:true,json:async()=>({data:{filters:{},group_counts:{证照批文:0,规划设计:0,施工验收:0,其他资料:0}}})};
+      if(url==='/api/project-library/list')return {ok:true,json:async()=>({data:{items:[]}})};
+      if(url==='/api/milestone-feedback/list'){
+        const {week,line}=JSON.parse(init.body);
+        return {ok:true,json:async()=>({data:{week,line,rows:[],recent:[],statuses:[],can_write:false}})};
+      }
       const tables = { '/api/report-scopes/list': 'report_scopes', '/api/monthly-plans/list': 'monthly_plans',
         '/api/reporter-tasks/list': 'reporter_tasks', '/api/coordination-tasks/list': 'coordination_tasks', '/api/completions/list': 'completion_requests',
         '/api/report-attachments/list': 'report_attachments' };
       if (!tables[url]) throw new Error('Unexpected request in anonymous render fixture: ' + url);
-      return { ok: true, json: async () => ({ data: DB[tables[url]] || [], has_more: false, next_cursor: null }) };
+      const rows=DB[tables[url]] || [],pid=init.body && JSON.parse(init.body).project_id;
+      return { ok: true, json: async () => ({ data: pid?rows.filter(row=>row.project_id===pid):rows, has_more: false, next_cursor: null }) };
     },
     addEventListener() { }, removeEventListener() { },
     document,
@@ -251,6 +277,7 @@ function run(role, options = {}) {
           onAuthStateChange: callback => { authListener = callback; },
           signOut: async () => {
             logoutCount++;
+            if (options.signOutWait) await options.signOutWait;
             if (options.signOutError) return {error: {message: '匿名测试退出失败'}};
             if (options.emitSignOut && authListener) authListener('SIGNED_OUT');
             return {error: null};
@@ -262,7 +289,7 @@ function run(role, options = {}) {
   if (options.mustChangePassword) {
     sandbox.PlanningBoot = {assets: {}, session: Promise.resolve({data: {session: initialSession}}), complete() {},
       ensurePasswordChange: async () => { passwordGate.loads++; },
-      ensureEditor: async () => {}, ensureWorkflow: async () => {}, ensureReporter: async () => {}, ensureCoordination: async () => {}};
+      ensureEditor: async () => {}, ensureWorkflow: async () => {}, ensureReporter: async () => {}};
     sandbox.PasswordChange = {show: configuration => {passwordGate.shown.push(configuration); return true;},
       close: () => {passwordGate.closes++;}};
   }
@@ -274,20 +301,24 @@ function run(role, options = {}) {
   vm.runInContext(REPORT_ATTACHMENTS, sandbox, { filename: 'report-attachments.js' });
   vm.runInContext(REPORTER_ARCHIVE, sandbox, { filename: 'reporter-archive.js' });
   vm.runInContext(ADMIN_ARCHIVE, sandbox, { filename: 'admin-archive.js' });
+  vm.runInContext(PROJECT_ARCHIVE, sandbox, { filename: 'project-archive.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','web','project-material-search.js'),'utf8'),sandbox,{filename:'project-material-search.js'});
+  vm.runInContext(PROJECT_LIBRARY, sandbox, { filename: 'project-library.js' });
   vm.runInContext(PLANNING_WINDOWS, sandbox, { filename: 'planning-windows.js' });
   vm.runInContext(BASELINE_CORE, sandbox, { filename: 'baseline-core.js' });
   vm.runInContext(OVERVIEW_MEETINGS, sandbox, { filename: 'overview-meetings.js' });
   vm.runInContext(COMPLETION_STATISTICS, sandbox, { filename: 'completion-statistics.js' });
-  vm.runInContext(COORDINATION_WORKBENCH, sandbox, { filename: 'coordination-workbench.js' });
   vm.runInContext(MONTHLY_PLANS, sandbox, { filename: 'monthly-plans.js' });
   vm.runInContext(MONTHLY_SUMMARIES, sandbox, { filename: 'monthly-summaries.js' });
   vm.runInContext(PROJECT_PLAN_STATISTICS, sandbox, { filename: 'project-plan-statistics.js' });
   vm.runInContext(ADMIN_PLAN_OVERVIEW, sandbox, { filename: 'admin-plan-overview.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'..','web','overview-history.js'),'utf8'),sandbox,{filename:'overview-history.js'});
+  if(options.richText)vm.runInContext(RICH_TEXT, sandbox, { filename: 'rich-text.js' });
   vm.runInContext(SRC, sandbox, { filename: 'app.js' });
   return new Promise((resolve, reject) => {
     setTimeout(() => {
       if (!sandbox.App) return reject(new Error('App 未挂载'));
-      resolve({ App: sandbox.App, OverviewMeetings: sandbox.OverviewMeetings, root, inputs, writes, reads, requests, passwordGate, auth: {get logoutCount() {return logoutCount;}} });
+      resolve({ App: sandbox.App, OverviewMeetings: sandbox.OverviewMeetings, window:sandbox, root, inputs, writes, reads, requests, passwordGate, auth: {get logoutCount() {return logoutCount;}} });
     }, 60);
   });
 }
@@ -298,6 +329,9 @@ function has(html, s) { return String(html).indexOf(s) >= 0; }
 function nav(html, label = '主导航') {
   if (label === '子导航') {
     return nav(html).match(/<div class="planning-nav-group"><button\b[^>]*class="planning-primary-trigger on"[^>]*>[^<]*<\/button><div class="planning-dropdown"[^>]*>([\s\S]*?)<\/div><\/div>/)?.[1] || '';
+  }
+  if (label === '项目资料子菜单') {
+    return nav(html).match(/<div\b[^>]*aria-label="项目资料子菜单"[^>]*>([\s\S]*?)<\/div>/)?.[1] || '';
   }
   return String(html).match(new RegExp('<nav\\b[^>]*aria-label="' + label + '"[^>]*>([\\s\\S]*?)</nav>'))?.[1] || '';
 }
@@ -356,13 +390,36 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     console.log('First-login password gate render OK');
   }
 
+  {
+    let release, stopped = 0;
+    const options = {signOutError:true, emitSignOut:true, signOutWait:new Promise(resolve => { release=resolve; })};
+    const workbench = await run('ops', options), original = workbench.root.innerHTML;
+    const alert = makeEl('toast');workbench.inputs.set('toast', alert);
+    workbench.window.MeetingController = {stop() { stopped++; }, refresh() {}};
+    const first = workbench.App.logout(), duplicate = workbench.App.logout();
+    ok(workbench.auth.logoutCount === 1 && stopped === 0, '退出请求等待期间应合并重复点击并保留投影');
+    release();await Promise.all([first, duplicate]);
+    ok(workbench.root.innerHTML === original && stopped === 0 && has(alert.textContent, '退出失败'), '退出失败后应保留工作台和投影，显示原因供重试');
+    options.signOutError = false;await workbench.App.logout();
+    ok(workbench.auth.logoutCount === 2 && stopped === 1 && !nav(workbench.root.innerHTML) && has(workbench.root.innerHTML, '已退出登录'), '退出重试成功后才收起投影、清理工作台并返回登录页');
+  }
+
+  for(const role of ['ops','president','pzo','pm','pm-com']){
+    const f=await run(role);
+    f.window.PlanningBoot={assets:{},projectMaterialSearchTrial:true,ensureProjectMaterialSearch:async()=>{}};
+    await f.App.section('projects');
+    ok(has(nav(f.root.innerHTML,'项目资料子菜单'),'资料搜索') && has(main(f.root.innerHTML),'id="material-search-query"'),
+      role+' 的已批准账号应可从项目资料首先打开资料搜索');
+    ok(!f.requests.some(url=>url.startsWith('/api/project-material-search?')),role+' 应在输入后才发送资料检索请求');
+  }
+
   /* ---------- 运营 / 总裁端 ---------- */
   {
     const originalReports = DB.reports, originalNotes = DB.leader_notes;
     DB.reports = [...originalReports,
       { ...originalReports.find(r => r.id === 'r3a'), id: 'r3-extra', author_id: 'u-pm-extra', author_name: '示例同专业提报人' },
       { ...originalReports.find(r => r.id === 'r3a'), id: 'r3-legacy', line: '土建工程', author_name: '示例旧土建填报人',
-        biz: {nodes: [], items: [{mod: '土建工程', name: '既有未分地块土建计划', due: '2026-10-15', prog: '保留原记录'}], handover: []} }
+        biz: {monthly_plan_month:OVERVIEW_MONTH,nodes: [], items: [{mod: '土建工程', name: '既有未分地块土建计划', due: '2026-10-15', prog: '保留原记录'}], handover: []} }
     ];
     DB.leader_notes = [
       { id: 'note-profession', project_id: 'p3', period: PERIOD, kind: 'ceo_brief', what: '【土建工程（东地块）】专业会议要求', due: '' },
@@ -374,7 +431,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     let html = root.innerHTML;
     ok(identityRole(html) === '管理员', 'ops 账号展示身份应为管理员');
     ok(navLabels(html, ['计划总览', '统计分析', '事项管理', '项目资料', '系统设置']), '运营主导航应为已确认五组入口');
-    ok(navLabels(html, ['住宅计划总览', '商业计划总览', '批量导入计划'], '子导航'), '管理员计划总览应包含住宅、商业总览和批量导入计划');
+    ok(navLabels(html, ['项目计划总览', '批量导入计划'], '子导航'), '管理员计划总览应包含统一项目总览和批量导入计划');
     ok(has(main(html), 'App.openAdminPlans(false)'), '管理员住宅总览应提供批量导入计划入口');
     noReporterPageHeading(html, '运营计划总览');
     ok(has(html, 'id="overviewFilter"') && has(html, '筛选项目') && !has(html, 'planning-project-jump'), '仅住宅计划总览应以项目筛选替换顶部详情跳转');
@@ -383,30 +440,34 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(requests.includes('/api/project-plan-statistics') && has(main(html), '基准节点总量') && has(main(html), '全部展示组') && !has(main(html), '商业确认月计划'), '项目计划统计应调用独立接口并保留商住基准统计与筛选');
     ok(has(html, 'planning-project-jump') && has(html, '查看项目详情'), '统计分析应保留原详情跳转');
     await App.section('projects'); html = root.innerHTML;
-    ok(navLabels(html, ['项目档案', '资料共享'], '子导航') && has(main(html), 'admin-archive'), '项目资料应提供项目档案和已有资料共享入口');
+    ok(navLabels(html, ['项目资料', '项目计划'], '项目资料子菜单') && has(main(html), 'id="project-materials-project"'), '项目资料下拉应提供资料和计划两个入口');
+    ok(['overview','archive','search','sharing-toggle'].every(section=>has(main(html), 'id="project-materials-'+section+'"')), '同页展示概况、档案、顶部搜索及共享入口');
+    ok(has(main(html), 'data-archive-group="证照批文"') && !has(main(html), 'class="archive-table"'), '档案默认展示分类统计');
+    ok(!requests.includes('/api/project-library/list') && !has(nav(html), '资料搜索'), '共享默认不请求，档案搜索放在项目资料页顶部');
     noCameraUi(html, '运营项目资料');
     await App.section('settings'); html = root.innerHTML;
-    ok(navLabels(html, ['节点归属设置', '成员与权限'], '子导航') && has(main(html), 'App.lineSaveAll'), '系统设置应归集节点归属及原成员权限入口');
+    ok(navLabels(html, ['节点归属设置', '成员与权限', '汇报专业设置', '周报协同设置'], '子导航') && has(main(html), 'App.lineSaveAll'), '系统设置应包含原有设置、汇报专业及周报协同入口');
     await App.view('members'); html = root.innerHTML;
     ok(has(main(html), 'App.memberSet'), '成员与权限入口未通向原成员管理');
 
     await App.view('pres'); html = root.innerHTML;
-    ok(has(main(html), '示例住宅一号') && has(main(html), '示例住宅二号') && !has(main(html), '示例商业项目'), '住宅计划总览项目范围不正确');
-    ok(has(main(html), 'overview-project-layout') && has(main(html), 'overview-project-drawing'), '住宅总览缺少横向项目分区或右侧总图');
+    ok(has(main(html), 'data-project-group="示例住宅组一"') && !has(main(html), 'data-project-group="示例住宅组二"') && !has(main(html), 'data-project-id="p3"'), '项目总览应仅显示选中的住宅展示组');
+    ok(has(main(html), 'overview-project-layout') && has(main(html), 'overview-project-media'), '住宅总览缺少项目正文或图纸附件区');
     ok(has(html, '当周住宅基准节点') && has(html, '住宅基准原说明'), '住宅总览丢失当前窗口基准节点或原说明');
     ok(has(html, '既有住宅补充记录') && has(html, '提速对策') && has(html, '效果保障'), '住宅总览丢失已有补充记录');
     ok(has(html, '<span class="mk-red">幕墙样板通过验收</span>') && has(html, '<b>进度可控</b>'), '住宅总览未保留长文本标红/加粗');
-    ok(has(main(html), "App.openProjectDetail('p1')") && has(main(html), "App.openProjectDetail('p2')"), '住宅项目缺少实际详情入口');
+    ok(has(main(html), "App.openProjectDetail('p1')") && !has(main(html), "App.openProjectDetail('p2')"), '住宅详情入口应限当前项目');
     ok(has(main(html), '领导工作安排') && has(main(html), '新增工作安排') && has(main(html), 'OverviewMeetings.add(')
       && !hasOverviewAction(html, 'ceo_brief') && !hasOverviewAction(html, 'pzo_note'), '运营总览应复用单人会议分派入口，避免重复写入领导交代');
     ok(!has(html, 'App.saveCeoReview') && !has(html, 'App.savePzoReview'), '计划总览仍暴露评价录入');
     ok(has(html, '示例住宅总图') && has(html, 'https://img.example.com/z1.png'), '住宅总览缺少已有总图');
     ok(/<details\b[^>]*class="card overview-project overview-display-group"/.test(main(html)) && has(html, '筛选专业')
       && has(main(html), 'overview-residential-report'), '住宅总览应按展示组折叠并提供专业筛选的统一计划页');
-    App.overviewFilter('示例住宅组二'); html = root.innerHTML;
+    await App.overviewFilter('p2'); html = root.innerHTML;
     ok(has(main(html), '示例住宅二号') && !has(main(html), '示例住宅一号'), '住宅项目筛选未缩小页面范围');
     ok(/<details\b[^>]*data-project-group="示例住宅组二"[^>]*\sopen(?:\s|>)/.test(main(html)), '筛选住宅展示组后应自动展开');
-    App.overviewFilter(''); html = root.innerHTML;
+    ok(has(main(html), "App.openProjectDetail('p2')"), '切换后应有当前住宅项目实际详情入口');
+    await App.overviewFilter('p1'); html = root.innerHTML;
     noCameraUi(html, '运营住宅计划总览');
 
     await App.view('presCom'); html = root.innerHTML;
@@ -456,19 +517,19 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     const meetingDraft = OverviewMeetings.add(meetingScope);
     OverviewMeetings.change(meetingDraft, 'owner_id', 'u-pm2');
     OverviewMeetings.change(meetingDraft, 'what', '筛选前未保存的实名会议要求');
-    App.overviewFilter('成本'); html = root.innerHTML;
+    await App.overviewDiscipline('成本'); html = root.innerHTML;
     ok((main(html).match(/data-module="/g) || []).length === 1 && has(main(html), 'data-module="成本"') && !has(main(html), 'data-module="土建工程（东地块）"'), '商业专业筛选应只展示选中模块');
     ok(/<details\b[^>]*data-module="成本"[^>]*\sopen(?:\s|>)/.test(main(html)), '筛选商业专业后应自动展开');
-    App.overviewFilter('土建工程（东地块）'); html = root.innerHTML;
+    await App.overviewDiscipline('土建工程（东地块）'); html = root.innerHTML;
     ok(has(main(html), '筛选前未保存的实名会议要求'), '筛选后返回原专业丢失未保存会议要求');
     App.overviewToggle(JSON.stringify(['profession', 'p3', '土建工程（东地块）']), false);
-    App.overviewFilter(''); html = root.innerHTML;
+    await App.overviewDiscipline(''); html = root.innerHTML;
     ok(!/<details\b[^>]*data-module="土建工程（东地块）"[^>]*\sopen(?:\s|>)/.test(main(html)), '重渲后应保留用户收起的专业状态');
     ok(DB.leader_notes.some(note => note.what === '【成本】其他专业要求') && DB.leader_notes.some(note => note.what === '旧版未归专业的会议要求'), '筛选及折叠不应改写其他专业或项目级原工作记录');
 
     for (const removed of ['board', 'boardCom', 'presPzo', 'dual', 'cams']) {
       await App.view(removed); html = root.innerHTML;
-      ok(navLabels(html, ['住宅计划总览', '商业计划总览', '批量导入计划'], '子导航') && has(main(html), 'data-project-type="res"'), '已撤销入口 ' + removed + ' 应回落住宅计划总览并保留管理员导入入口');
+      ok(navLabels(html, ['项目计划总览', '批量导入计划'], '子导航') && has(main(html), 'data-project-type="com"'), '旧入口 ' + removed + ' 应回到当前商业项目总览并保留管理员导入入口');
       noCameraUi(html, '运营访问已撤销入口 ' + removed);
     }
 
@@ -503,7 +564,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(main(root.innerHTML), '示例商业项目') && has(main(root.innerHTML), '示例住宅二号'), '合并项目统计的项目筛选应同时包含住宅和商业');
     for (const removed of ['nodes', 'nodesCom']) {
       await App.view(removed);
-      ok(has(main(root.innerHTML), 'data-project-type="res"') && !has(main(root.innerHTML), '商业基准节点明细') && !has(main(root.innerHTML), '住宅节点偏差'), '撤销的节点明细入口应回落计划总览');
+      ok(has(main(root.innerHTML), 'data-project-type="com"') && !has(main(root.innerHTML), '商业基准节点明细') && !has(main(root.innerHTML), '住宅节点偏差'), '撤销的节点明细入口应回落当前项目总览');
     }
     DB.reports = originalReports;
     if (originalNotes === undefined) delete DB.leader_notes; else DB.leader_notes = originalNotes;
@@ -517,15 +578,15 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(identityRole(html) === '总裁', 'president 展示身份应保持总裁');
     const n = nav(html);
     ok(navLabels(html, ['计划总览', '统计分析', '项目资料']), '总裁应显示已授权的阅读及统计导航子集');
-    ok(navLabels(html, ['住宅计划总览', '商业计划总览'], '子导航'), '总裁应看到住宅和商业两类计划总览');
+    ok(!nav(html,'子导航') && has(html,'id="overviewFilter"') && has(html,'value="p1"') && has(html,'value="p3"'), '总裁应在统一总览中选择住宅或商业项目');
     ok(!has(n, '批量导入计划') && !has(main(html), 'App.openAdminPlans'), '总裁只读导航和正文不能泄漏管理员代填导入入口');
     ok(!has(n, '系统设置') && !has(n, '事项管理') && !has(n, '员工完成统计'), '总裁导航混入运营维护或员工统计入口');
     ok(has(main(html), '示例住宅一号') && has(main(html), '领导工作安排') && has(main(html), '新增工作安排'), '总裁住宅总览缺少项目或本人工作安排入口');
     ok(!has(html, 'App.saveCeoReview') && !has(html, 'App.savePzoReview') && !has(html, 'App.savePzoNotes') && !hasOverviewAction(html, 'pzo_note'), '总裁总览暴露已取消评价或项目总写入入口');
     noReporterPageHeading(html, '总裁计划总览');
-    for (const removed of ['board', 'coord', 'master', 'cams', 'nodes', 'nodesCom', 'adminPlans']) {
+    for (const removed of ['board', 'coord', 'cams', 'nodes', 'nodesCom', 'adminPlans']) {
       await App.view(removed); html = root.innerHTML;
-      ok(navLabels(html, ['住宅计划总览', '商业计划总览'], '子导航') && has(main(html), 'data-project-type="res"'), '总裁撤销入口应回落住宅计划总览');
+      ok(!nav(html,'子导航') && has(html,'id="overviewFilter"') && has(main(html), 'data-project-type="res"'), '总裁撤销入口应回落当前项目总览');
       ok(!has(main(html), 'App.memberSet') && !has(main(html), 'ZHAdminArchive.saveFields'), '总裁撤销入口扩大管理权限');
       noCameraUi(html, '总裁访问已撤销入口');
     }
@@ -540,7 +601,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     let html = root.innerHTML;
     ok(identityRole(html) === '提报人' && DB.profiles[0].role === 'pm', '住宅场景账号应使用统一提报人身份和原 pm 角色');
     const n = nav(html);
-    ok(navLabels(html, ['工作台', '本期填报', '项目资料', '历史记录']), 'PM 主导航应为四个整合入口');
+    ok(navLabels(html, ['本期填报', '项目资料']), 'PM 主导航应整合为本期填报和项目资料');
     ok(!has(nav(html), '批量导入计划') && !has(main(html), 'App.openAdminPlans'), '住宅提报人不能看到管理员代填导入入口');
     ok(!has(n, '节点基线'), 'PM 导航仍残留独立「节点基线」页签');
     ok(!has(n, '成员权限') && !has(n, '项目分析'), 'PM 主导航混入管理入口');
@@ -548,7 +609,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(main(html), '五、附件资料') && has(main(html), 'id="report-attachment-upload"'), '住宅填报缺少第五附件上传区');
 
     /* 基准按明确专业只读展示；既有手填节点保留在原记录区。 */
-    ok(has(html, '一、本周核心节点计划') && has(html, 'id="baseline-core-summary"') && has(html, 'data-baseline-status="no-scope"'), '住宅未分配专业时应显示明确基准范围状态');
+    ok(has(html, '一、项目全景计划滚动节点计划') && has(html, 'id="baseline-core-summary"') && has(html, 'data-baseline-status="no-scope"'), '住宅未分配专业时应显示明确基准范围状态');
     const unassignedOptions = html.match(/<datalist id="bn_list">([\s\S]*?)<\/datalist>/)?.[1] || '';
     ok(!has(unassignedOptions, '<option'), '未指定专业的填报人不应按旧line或姓名猜测节点候选归属');
     ok(!has(html, 'App.addBizNode()') && !has(html, 'id="bn_nm_') && has(html, '原手填节点与草稿（保留，不参与自动汇总）') && has(html, '幕墙分包进场'), '住宅旧节点应保留只读原文，不重新成为手工基准录入');
@@ -565,10 +626,10 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(!has(html, '经营双维自评'), '住宅填报页仍残留经营双维自评');
     ok(!has(html, 'class="rail"'), '住宅填报页仍渲染右栏');
     ok(has(html, 'workgrid onecol'), '住宅填报页未切换单栏');
-    ok(has(html, '提交本期直报') && has(html, 'plan-form-actions') && has(html, '本周基准节点 <b>0 项</b>') && has(html, '当月计划事项 <b>1 项</b>'), '住宅填报缺少提交操作或未分配专业的项目快览统计不符');
+    ok(has(html, '提交本期直报') && has(html, 'plan-form-actions') && has(html, '滚动计划节点 <b>0 项</b>') && has(html, '当月计划事项 <b>1 项</b>'), '住宅填报缺少提交操作或未分配专业的项目快览统计不符');
 
     await App.view('mine'); html = root.innerHTML;
-    ok(!has(nav(html), '项目列表') && has(main(html), '我的工作台'), '已撤销项目列表入口应回落工作台');
+    ok(!has(nav(html), '项目列表') && has(main(html), '个人概览'), '已撤销项目列表入口应回落含个人概览的本期填报');
     ok(!has(main(html), '节点基线 · 示例住宅一号'), '住宅工作台仍重复内嵌已撤节点基线展示');
     noReporterPageHeading(html, '住宅撤销项目列表入口');
     ok(!has(main(html), 'App.msSet('), '项目资料基线应只读，不能重复编辑工作台的预计完成时间');
@@ -580,8 +641,8 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     /* 个人中心（住宅）：研判节点偏差 + 下周重点 + 协调 */
     await App.view('center'); html = root.innerHTML;
     noReporterPageHeading(html, '住宅个人概览');
-    ok(navLabels(html, ['条线节点', '个人概览', '协调申请'], '子导航'), 'PM 工作台未保留条线节点、个人概览和协调申请');
-    ok(has(html, '我的工作台'), '住宅个人中心标题缺失');
+    ok(navLabels(html, ['项目资料','项目计划'], '项目资料子菜单') && !has(nav(html), '工作台'), '住宅项目计划应进入项目资料下拉');
+    ok(has(main(html), '个人概览') && !has(main(html), '即时协调'), '本期填报应常显个人概览并移除即时协调');
     ok(has(html, '工作进展统计'), '住宅个人中心缺少进展统计');
     ok(has(html, '研判节点与偏差（按优先级）'), '住宅个人中心缺少优先级节点表');
     ok(has(html, 'P0 紧急'), '住宅个人中心未按偏差分级出 P0');
@@ -593,7 +654,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     /* 2026-10-14 新增：我的条线（住宅 PM 未设条线 → 项目经理视角看全部节点） */
     await App.view('mline'); html = root.innerHTML;
     noReporterPageHeading(html, '住宅条线节点');
-    ok(has(main(html), '我的条线：') && has(main(html), '项目全专业（项目经理视角）') && has(main(html), 'id="reporter-line-project"'), '住宅条线节点应保留正文的本人视角和项目筛选');
+    ok(has(main(html), '项目全专业（项目经理视角）') && has(main(html), 'id="project-materials-project"') && !has(main(html), 'id="project-materials-archive"'), '住宅项目计划独立显示，保留本人视角和项目选择器');
     ok(has(html, '已逾期未完成') && has(html, '未来 30 天到期') && has(html, '关键节点（未到期）'), '我的条线缺少三段必盯清单');
     ok(has(html, '我负责的节点') && has(html, 'data-milestone="1"') && !has(html, 'ml_fc_1') && !has(html, 'ml_note_1'), '我的条线应保留节点原文和来源，不重复提供已撤直接编辑入口');
     ok(!has(html, '专业流水线') && !has(html, 'reporter-flow-stages'), '我的条线仍显示已撤销的专业流水线');
@@ -616,8 +677,8 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     noCameraUi(html, '住宅 PM 项目档案');
     await App.view('cams'); html = root.innerHTML;
     noCameraUi(html, '住宅 PM 访问已撤销的监控页');
-    ok(has(main(html), '我的工作台') && has(main(html), '住宅项目') && has(main(html), '幕墙分包进场'), '住宅 PM 访问已撤销的监控页应回落本人的个人概览');
-    ok(navLabels(html, ['工作台', '本期填报', '项目资料', '历史记录']), '撤销监控入口影响了住宅 PM 四项主导航');
+    ok(has(main(html), '个人概览') && has(main(html), '住宅项目') && has(main(html), '幕墙分包进场'), '住宅 PM 访问已撤销的监控页应回落本期填报且保留本人节点');
+    ok(navLabels(html, ['本期填报', '项目资料']), '撤销监控入口影响了住宅 PM 主导航');
     console.log('PM render OK');
   }
 
@@ -638,7 +699,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     let html = root.innerHTML;
     ok(identityRole(html) === '提报人' && DB.profiles[0].role === 'pm', '商业场景账号应使用统一提报人身份和原 pm 角色');
     const formHtml = html;   /* 商业填报页快照（供 DUMP 用） */
-    ok(navLabels(html, ['工作台', '本期填报', '项目资料', '历史记录']), '商业 PM 主导航应保留四个整合入口');
+    ok(navLabels(html, ['本期填报', '项目资料']), '商业 PM 主导航应整合为本期填报和项目资料');
     ok(!has(nav(html), '批量导入计划') && !has(main(html), 'App.openAdminPlans'), '商业提报人不能看到管理员代填导入入口');
     noCameraUi(html, '商业 PM 填报页');
     noReporterPageHeading(html, '商业填报');
@@ -648,7 +709,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(has(html, '填报人（固定）') && has(html, '我的模块（固定 · 管理员指定）'), '商业填报页缺少固定人名/模块');
     ok(has(html, '土建工程（东地块）'), '商业填报页未显示管理员指定模块');
     ok(!has(html, 'App.pmLineSet') && !has(html, '切换项目'), '商业填报页仍存在项目/模块下拉（应已固定）');
-    ok(has(html, '一、本周核心节点计划'), '商业填报页缺少报告周核心节点计划');
+    ok(has(html, '一、项目全景计划滚动节点计划'), '商业填报页缺少报告周核心节点计划');
     ok(has(html, 'id="baseline-core-summary"') && !has(html, 'id="bn_list"') && !has(html, 'App.addBizNode()')
       && !has(html, 'id="bn_nm_') && has(html, '当周商业基准节点'), '商业核心节点应只读投影独立基准，不能继续使用月计划或手工节点作为基准');
     ok(has(html, '二、当月计划填报'), '商业填报页缺少当月计划填报表');
@@ -677,7 +738,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     noReporterPageHeading(html, '商业已撤项目列表入口');
     ok(!has(main(html), 'App.msSet('), '商业项目资料基线仍可重复编辑');
     noCameraUi(html, '商业 PM 已撤项目列表入口');
-    ok(!has(nav(html), '项目列表') && has(main(html), '我的工作台') && has(main(html), '事项进展状态统计'), '商业旧项目列表入口未回落本人工作台');
+    ok(!has(nav(html), '项目列表') && has(main(html), '个人概览') && has(main(html), '事项进展状态统计'), '商业旧项目列表入口应回落本人填报');
     await App.view('form'); html = root.innerHTML;
     ok(has(main(html), '土建工程（东地块）') && has(main(html), 'bi_nm_0'), '商业当前填报入口未保留本人模块与事项');
 
@@ -689,7 +750,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     /* 2026-10-14 新增：我的条线按本人专业条线过滤（示例土建负责人 = 工程） */
     await App.view('mline'); html = root.innerHTML;
     noReporterPageHeading(html, '商业条线节点');
-    ok(has(main(html), '我的条线：') && has(main(html), 'id="reporter-line-project"') && has(main(html), '工程'), '商业条线应保留正文项目筛选和本人专业范围');
+    ok(has(main(html), 'id="project-materials-project"') && has(main(html), '工程') && !has(main(html), 'id="project-materials-archive"'), '商业项目计划独立显示，保留本人专业范围和项目选择器');
     ok(has(html, '只看本专业的节点'), '商业 PM 我的条线未标注条线口径');
     ok(has(html, '东地块地上主体结构封顶'), '我的条线未列出本专业节点');
     ok(!has(html, '正式开业'), '我的条线混入其它条线（商管运营）的节点');
@@ -697,18 +758,18 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     /* 个人中心（商业）：倒计时 + 状态统计 + 优先级 + 四块（移交为可登记卡） */
     await App.view('center'); html = root.innerHTML;
     noReporterPageHeading(html, '商业个人概览');
-    ok(has(html, '我的工作台') && has(html, '示例土建负责人'), '商业个人中心标题缺失');
+    ok(has(html, '个人概览') && has(html, '示例土建负责人'), '商业本期填报缺少本人概览');
     ok(has(html, '距 2027-09-30'), '商业个人中心缺少开业倒计时');
     ok(has(html, '事项进展状态统计'), '商业个人中心缺少状态统计');
     ok(has(html, '待处理事项清单') && has(html, '类别') && has(html, '提出人') && has(html, '事项申报'), '商业个人中心缺少统一待办列和事项申报入口');
     ok(has(html, '2020-01-01') && has(html, '完成／延期申报'), '商业待办应保留原到期时间和逐项申报，不因取消优先级重复表丢失办理入口');
-    const pendingWork = main(html).slice(main(html).indexOf('<h3>待处理事项'));
+    const pendingWork = main(html).match(/四、待处理事项清单[\s\S]*?<\/section>/)?.[0] || '';
     ok(has(pendingWork, '<b>实名会议重点</b>') && has(pendingWork, '会议推进中') && has(pendingWork, '确认西地块土建工作面移交时间'), '商业待处理事项应显示实名会议与他人需求并保留格式和进展');
     ok(!has(pendingWork, '幕墙材料封样') && !has(pendingWork, '景观-西地块定标配合') && !has(pendingWork, '东地块地上主体结构封顶'), '商业待处理事项不应重复汇总月度计划和基准节点');
     ok(!has(html, '当月到期事项') && !has(html, '月度计划事项') && !has(html, '其他专业需协调'), '商业个人中心右栏仍残留三块只读汇总卡');
     /* 2026-10-14：右栏整体取消（移交登记 / 发起协调 / 近期台账），页面单栏铺满 */
     ok(!has(html, '工作面移交登记') && !has(html, '保存移交登记'), '商业个人中心右栏仍残留移交登记卡');
-    ok(!has(html, '<aside') && !has(html, '保存协调') && has(html,'我的事项申请'), '商业个人中心应保留本人申请并撤销旧右栏录入卡');
+    ok(!has(html, '<aside') && !has(html, '保存协调') && has(html,'历史记录'), '商业个人概览应保留历史记录入口');
     ok(!has(html, '我的近期台账'), '商业个人中心右栏仍残留近期台账');
     ok(!has(html, 'bh_what_0'), '商业个人中心右栏仍残留移交登记行');
     ok(!has(html, 'class="rail"'), '商业个人中心仍渲染右栏容器');
@@ -723,14 +784,14 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(!has(html, '总裁交代 · 本周需关注的工作') && has(html, '会议事项要求'), '商业个人中心应按会议要求分类，不重新引入旧总裁交代分区');
     ok(!has(html, '项目总安排 · 本周工作安排') && has(html, '他人协调我的事项'), '商业个人中心应按他人协调分类，不重新引入旧项目总安排分区');
     await App.view('coordination');
-    ok(has(main(root.innerHTML), '我发起的协调事项审核') && has(main(root.innerHTML), '协调申请'), '发起协调及审核应继续在独立协调申请入口办理');
+    ok(has(main(root.innerHTML), '我发起的协调事项审核') && !has(main(root.innerHTML), '即时协调') && has(main(root.innerHTML), '三、需要协调事项'), '第三部分应提供协调填报并保留发起人审核');
     await App.view('center'); html = root.innerHTML;
     noCameraUi(html, '商业 PM 工作台');
     const centerHtml = html;
     await App.view('cams'); html = root.innerHTML;
     noCameraUi(html, '商业 PM 访问已撤销的监控页');
-    ok(has(main(html), '我的工作台') && has(main(html), '示例土建负责人') && has(main(html), '实名会议重点') && !has(main(html), '西地块总包清单编制'), '商业 PM 访问已撤销的监控页应回落本人的个人概览，保留本人关键事项且不混入他人台账');
-    ok(navLabels(html, ['工作台', '本期填报', '项目资料', '历史记录']), '撤销监控入口影响了商业 PM 四项主导航');
+    ok(has(main(html), '个人概览') && has(main(html), '示例土建负责人') && has(main(html), '实名会议重点') && !has(main(html), '西地块总包清单编制'), '商业 PM 访问已撤销的监控页应回落本人填报并按原权限显示');
+    ok(navLabels(html, ['本期填报', '项目资料']), '撤销监控入口影响了商业 PM 主导航');
     await App.openProjectDetail('p3'); await App.detailTab('history'); html = root.innerHTML;
     ok(has(main(html), '幕墙材料封样') && has(main(html), '景观-西地块定标配合') && has(main(html), '示例供应商调整铝型材合同，卡在招采'), '工作台收敛后月度计划正文和进展仍应完整保留在项目历史');
     ok(has(main(html), '<span class="mk-red">屋面临近完成</span>'), '旧手填节点的标红反馈仍应完整保留在原报告历史');
@@ -745,6 +806,61 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     }
     if (originalTasks === undefined) delete DB.reporter_tasks; else DB.reporter_tasks = originalTasks;
     console.log('PM 商业 render OK');
+  }
+
+  /* 周次标签和已提交的 ISO 周期指向同一周，历史选项仍能读回原报告。 */
+  {
+    const original = DB.reports;
+    const monday = new Date(SHANGHAI_TODAY);
+    monday.setDate(monday.getDate() + 1 - (monday.getDay() || 7));
+    const priorMonday = new Date(monday);
+    priorMonday.setDate(priorMonday.getDate() - 7);
+    const dateText = date => date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+    const weekLabel = date => '第' + isoWeek(date) + '周（' + weekRange(date) + '）';
+    const other = original.find(row => row.id === 'r3b');
+    const own = original.find(row => row.id === 'r3a');
+    DB.reports = original.concat(
+      { ...other, id: 'r3b-iso', period: dateText(monday) },
+      { ...own, id: 'r3a-iso-prior', period: dateText(priorMonday),
+        biz: { ...own.biz, items: [{ mod: '工程', name: 'ISO 历史报告事项', due: dateText(priorMonday) }] } }
+    );
+    try {
+      const { App, root } = await run('pm-com');
+      const picker = html => html.match(/<select id="pmPeriod"[^>]*>(.*?)<\/select>/s)?.[1] || '';
+      const options = picker(root.innerHTML);
+      ok(options.split('>' + PERIOD + '</option>').length === 2 && !options.includes('value="' + dateText(monday) + '"'), '周期下拉应归并同周的 ISO 与周次标签');
+      ok(options.includes('value="' + dateText(priorMonday) + '">' + weekLabel(priorMonday)), '历史周次应保留本人报告的原周期值');
+      await App.period(dateText(priorMonday));
+      ok(picker(root.innerHTML).includes('value="' + dateText(priorMonday) + '" selected'), '切换历史周次后应保留原周期选中状态');
+      ok(has(main(root.innerHTML), 'ISO 历史报告事项'), '归并后仍应按原周期值读回本人历史报告');
+    } finally {
+      DB.reports = original;
+    }
+  }
+
+  /* 弘坊本人计划与管理员全景用同一责任人登记，前者使用授权商业模块。 */
+  {
+    const originalProjects=DB.projects, originalMilestones=DB.milestones;
+    DB.projects=originalProjects.concat({id:'hf',name:'匿名商业分区',project_type:'com',sort_order:5});
+    DB.milestones=originalMilestones.concat(
+      {id:501,project_id:'hf',name:'东地块匿名节点',line:'土建',biz_line:'土建工程（东地块）',owner_name:'匿名东区负责人',note:'原表工期示例'},
+      {id:502,project_id:'hf',name:'西地块匿名节点',line:'土建',biz_line:'土建工程（西地块）',owner_name:'示例土建负责人'}
+    );
+    try {
+      const reporter=await run('pm-com',{commercialProject:'hf'});
+      await reporter.App.view('mline',null,'hf');
+      const mine=main(reporter.root.innerHTML);
+      ok(has(mine,'东地块匿名节点') && has(mine,'data-node-owner>匿名东区负责人') && has(mine,'原表工期示例')
+        && !has(mine,'西地块匿名节点'),'弘坊提报人应按商业模块查看全景节点及登记责任人');
+      const operator=await run('ops');
+      await operator.App.view('mline',null,'hf');
+      const plan=main(operator.root.innerHTML);
+      ok(has(plan,'项目全景计划') && has(plan,'data-node-owner>匿名东区负责人') && has(plan,'西地块匿名节点'),
+        '弘坊全景应列出登记责任人及各专业节点供运营查看');
+    } finally {
+      DB.projects=originalProjects;
+      DB.milestones=originalMilestones;
+    }
   }
 
   /* 仅负责商业的项目总只显示商业总览，详情不新增填报、主数据或总裁写入能力。 */
@@ -764,7 +880,7 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     ok(root.innerHTML === beforeDenied, '项目总不应从新详情入口打开住宅项目');
     await App.openProjectDetail('p3'); await App.detailTab('review'); html = root.innerHTML;
     ok(has(main(html), 'App.savePzoNotes') && !has(main(html), 'App.saveCeoBriefs') && !has(main(html), 'App.savePzoReview'), '项目总详情应只保留原权限内安排录入');
-    ok(!has(nav(html, '项目详情'), '项目资料') && !has(main(html), 'App.fillProject'), '项目总详情不应新增项目资料或填报入口');
+    ok(has(nav(html, '项目详情'), 'App.openProjectMaterials(this.dataset.project)') && !has(main(html), 'App.fillProject'), '项目总从详情进入同项目的资料页，继续保持原填报权限');
     await App.detailTab('data');
     ok(!has(main(root.innerHTML), 'App.masterSave') && !has(main(root.innerHTML), '设计数据'), '项目总强制切换资料页应保持原可见范围');
     await App.view('members');
@@ -821,11 +937,12 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
     const previousDate = new Date(SHANGHAI_TODAY); previousDate.setDate(previousDate.getDate() - 7);
     const previousPeriod = '第' + isoWeek(previousDate) + '周（' + weekRange(previousDate) + '）';
     const originalReports = DB.reports;
+    const previousSave = '2026-01-08T10:00:00Z';
     DB.reports = [...originalReports, {
       ...originalReports[0], id: 'r-history', period: previousPeriod,
       change_text: '历史周期正文 **历史加粗**', node_items: [],
       history: [{ at: '2026-01-09T00:00:00Z', by: 'u-pm', data: {
-        ...originalReports[0], period: previousPeriod, change_text: '历史版本原文', node_items: []
+        ...originalReports[0], id: 'r-history', period: previousPeriod, updated_at: previousSave, change_text: '历史版本原文', node_items: []
       } }]
     }];
     DB.leader_reviews = [
@@ -857,6 +974,13 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
       await App.detailTab('history'); html = root.innerHTML;
       ok(has(main(html), '历史版本原文') && has(main(html), '历史版本 1'), '项目详情未保留版本原文');
       ok(!has(main(html), '幕墙样板通过验收') && !has(main(html), '<b>进度可控</b>'), '历史版本页混入其他周期正文');
+      await App.openProfessionalOverview('r-history',previousSave); html = root.innerHTML;
+      ok(has(main(html),'data-report-version="1"') && has(main(html),'历史版本原文') && !has(main(html),'历史周期正文'), '本专业总览应打开精确的住宅历史版本');
+      App.professionalOverviewVersion(2); html = root.innerHTML;
+      ok(has(main(html),'data-report-version="2"') && has(main(html),'历史周期正文') && !has(main(html),'历史版本原文'), '本专业总览未切换到当前版本');
+      await App.openProfessionalOverview('r3b'); html = root.innerHTML;
+      ok(!has(main(html),'西地块总包清单编制') && has(main(html),'当前账号无法读取该报告的所选版本'), '本专业总览暴露了未授权的其他报告');
+      await App.openProjectDetail('p1'); await App.detailPeriod(previousPeriod);
       await App.detailTab('data'); html = root.innerHTML;
       ok(has(main(html), '示例住宅总图') && !has(main(html), 'App.masterSave'), 'PM 详情资料未保持项目资料和只读约束');
       await App.fillProject('p1', previousPeriod); html = root.innerHTML;
@@ -879,6 +1003,34 @@ function identityRole(html) { return String(html).match(/<span class="rl">([^<]*
       delete DB.leader_notes;
     }
     console.log('Project detail render OK');
+  }
+
+  {
+    const originals = DB.reports;
+    const scoped = {...originals[0], id:'r-scope-overview', line:'工程', report_scope_id:'example-unified', scope_project_ids:['p1','p2'],
+      biz:{form_version:2, items:[
+        {project_id:'p1',mod:'粉刷',name:'一期原事项'},
+        {project_id:'p2',mod:'粉刷',name:'二期原事项'},
+        {project_id:'p1',mod:'回填',name:'一期另一模块'},
+        {project_id:'p1',mod:'粉刷',name:'一期同模块后录事项',prog:'保留该行格式'},
+        {project_id:'p1',mod:'',name:'无法判断模块的事项'}
+      ]},
+      rich_text:{v:1,fields:{'biz.items.3.prog':{ops:[{insert:'保留该行格式',attributes:{bold:true}}]}}}};
+    DB.reports = [...originals, scoped];
+    try {
+      const full = await run('pm',{pmDiscipline:'工程',extraProjectIds:['p2'],richText:true});
+      await full.App.openProfessionalOverview(scoped.id);
+      const html = main(full.root.innerHTML);
+      ok(has(html,'实际项目／分期') && has(html,'示例住宅一号') && has(html,'示例住宅二号') && has(html,'一期原事项') && has(html,'二期原事项'), '统一住宅总览应保留两条事项的实际分期');
+      ok((html.match(/rowspan="2"/g) || []).length===1 && (html.match(/class="overview-cell-module"[^>]*>粉刷<\/td>/g) || []).length===2,
+        '同一分期跨行模块应合并，相同模块跨实际分期仍分开');
+      ok(html.indexOf('一期原事项')<html.indexOf('一期同模块后录事项') && html.indexOf('一期同模块后录事项')<html.indexOf('一期另一模块'),
+        '模块按首次出现顺序归并，并保持组内输入次序');
+      ok(has(html,'<strong>保留该行格式</strong>') && has(html,'未分类'), '排序应保留原事项富文本，无法归类的事项应注明未分类');
+      const partial = await run('pm',{pmDiscipline:'工程'});
+      await partial.App.openProfessionalOverview(scoped.id);
+      ok(!has(main(partial.root.innerHTML),'二期原事项') && has(main(partial.root.innerHTML),'当前账号无法读取该报告的所选版本'), '缺少住宅分期权限时不能读取完整统一范围快照');
+    } finally { DB.reports = originals; }
   }
 
   ok(DB.projects[0].camera_url === '主入口塔吊|https://cam.example.com/p1\n地下室|https://cam.example.com/p1b', '撤销监控展示不应改写存量项目监控数据');

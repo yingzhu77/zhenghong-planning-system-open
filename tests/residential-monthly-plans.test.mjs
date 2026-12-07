@@ -87,7 +87,8 @@ test('026 is repeatable and preserves existing business rows, accounts and compr
 });
 
 test('real residential forms, professional drafts, overview and linked projection use confirmed plans without inventing weekly submissions',async t=>{
- const runtime=await startPlanningAiLocal({mode:'local-acceptance'});t.after(()=>runtime.close());
+ const now=new Date('2026-11-18T06:00:00Z');
+ const runtime=await startPlanningAiLocal({mode:'local-acceptance',now});t.after(()=>runtime.close());
  const admin=testPool(runtime.db,null),user={id:'ai-local-acceptance-user'},designer={id:'res-ui-designer'},manager={id:'res-ui-manager'};
  await admin.query("INSERT INTO public.projects(id,name,project_type,sort_order) VALUES('res-ui','匿名住宅专业计划','res',0)");
  await admin.query("UPDATE public.profiles SET project_id='res-ui',discipline='工程',biz_line=NULL WHERE user_id=$1",[user.id]);
@@ -96,11 +97,12 @@ test('real residential forms, professional drafts, overview and linked projectio
  for(const id of [user.id,designer.id])await admin.query("INSERT INTO public.project_members(user_id,project_id,role_in_project) VALUES($1,'res-ui','pm')",[id]);
  const engineeringPlan=await confirmMonthlyPlan(runtime.pool,user,{project_id:'res-ui',line:'工程',month:runtime.scope.month,items:[{...item,due:runtime.scope.week}]});
  await confirmMonthlyPlan(runtime.pool,designer,{project_id:'res-ui',line:'设计',month:runtime.scope.month,items:[{...item,name:'匿名独立设计计划',mod:'设计',due:''}]});
- for(const [discipline,name] of [['工程','匿名工程核心节点'],['设计','匿名设计核心节点'],[null,'匿名未分配核心节点']])await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,is_key,discipline) VALUES('res-ui',$1,$2,$2,true,$3)",[name,runtime.scope.week,discipline]);
+ const nodeDate='2026-11-19';
+ for(const [discipline,name] of [['工程','匿名工程核心节点'],['设计','匿名设计核心节点'],[null,'匿名未分配核心节点']])await admin.query("INSERT INTO public.milestones(project_id,name,plan_date,forecast_date,is_key,discipline) VALUES('res-ui',$1,$2,$2,true,$3)",[name,nodeDate,discipline]);
  const reportsBefore=(await admin.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) state FROM public.reports r')).rows[0].state;
  const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());await mkdir(artifacts,{recursive:true});
  const errors=[],pages=[];
- async function login(email){const page=await browser.newPage({viewport:{width:1560,height:1050}});pages.push(page);page.on('pageerror',error=>errors.push(error.message));await page.goto(runtime.url);await page.locator('#email').fill(email);await page.locator('#password').fill(runtime.account.password);await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.planning-mainnav')).toBeVisible();return page;}
+ async function login(email){const page=await browser.newPage({viewport:{width:1560,height:1050}});pages.push(page);page.on('pageerror',error=>errors.push(error.message));await page.clock.setFixedTime(now);await page.goto(runtime.url);await page.locator('#email').fill(email);await page.locator('#password').fill(runtime.account.password);await page.getByRole('button',{name:'登录',exact:true}).click();await expect(page.locator('.planning-mainnav')).toBeVisible();return page;}
  const engineeringPage=await login(runtime.account.email);await engineeringPage.evaluate(()=>App.view('form'));
  await expect(engineeringPage.locator('.report3-monthly-table')).toContainText(item.name);await expect(engineeringPage.locator('.report3-monthly-table')).not.toContainText('匿名独立设计计划');
  await expect(engineeringPage.getByRole('button',{name:'＋ 增加事项',exact:true})).toHaveCount(0);
@@ -109,16 +111,31 @@ test('real residential forms, professional drafts, overview and linked projectio
  await engineeringPage.screenshot({path:path.join(artifacts,'engineering-form.png'),fullPage:true});await engineeringPage.reload();await expect(engineeringPage.locator('[data-rich-editor-for="bi_pg_0"] .ql-editor strong')).toContainText('工程专属草稿不泄露');
  const designerPage=await login('designer@example.invalid');await designerPage.evaluate(()=>App.view('form'));await expect(designerPage.locator('.report3-monthly-table')).toContainText('匿名独立设计计划');await expect(designerPage.locator('.report3-monthly-table')).not.toContainText(item.name);await expect(designerPage.locator('body')).not.toContainText('工程专属草稿不泄露');
  const managerPage=await login('manager@example.invalid');await managerPage.locator('#overviewFilter').selectOption('匿名住宅专业计划');const group=managerPage.locator('[data-project-group="匿名住宅专业计划"]');
- await expect(group.locator('.overview-monthly-plans')).toContainText(item.name);await expect(group.locator('.overview-monthly-plans')).toContainText('匿名独立设计计划');await expect(group.locator('.overview-monthly-plans')).toContainText('月计划已确认，本周尚未提交');await expect(group).not.toContainText('工程专属草稿不泄露');
- const opening=managerPage.waitForEvent('popup');await managerPage.getByRole('button',{name:'开启会议投影',exact:true}).click();const display=await opening;display.on('pageerror',e=>errors.push(e.message));await expect(display.locator('#meeting-screen')).toContainText(item.name);await expect(display.locator('#meeting-screen')).toContainText('匿名独立设计计划');await expect(display.locator('#meeting-screen')).toContainText('0 份所选周期已提交报告');await expect(display.locator('#meeting-screen')).toContainText('已确认月计划 · 本周尚未提交');
+ const monthly=group.locator('.overview-monthly-plans');
+ await expect(group.locator('[data-discipline="工程"] .overview-monthly-plans')).toContainText(item.name);
+ await expect(group.locator('[data-discipline="设计"] .overview-monthly-plans')).toContainText('匿名独立设计计划');
+ await expect(monthly.getByTitle('月计划已确认，本周尚未提交',{exact:true})).toHaveText(['本周未提交','本周未提交']);
+ await expect(group).not.toContainText('工程专属草稿不泄露');
+ const opening=managerPage.waitForEvent('popup');await managerPage.getByRole('button',{name:'开启会议投影',exact:true}).click();const display=await opening;display.on('pageerror',e=>errors.push(e.message));
+ const summaryMonth=new Date(Date.parse(runtime.scope.month+'-01T00:00:00Z')-86400000).toISOString().slice(0,7);
+ const monthPicker=managerPage.locator('[data-meeting-month]');
+ if(await monthPicker.inputValue()!==summaryMonth)await monthPicker.fill(summaryMonth);
+ await expect(display.locator('#meeting-screen')).toContainText(item.name);await expect(display.locator('#meeting-screen')).toContainText('匿名独立设计计划');
+ await expect(display.locator('.meeting-eyebrow')).toHaveText('月度计划会');
+ const projected=display.locator('[data-projection-section="monthly-plans"]');
+ await expect(projected.locator('caption').filter({hasText:'工程 · 月计划'})).toHaveCount(1);
+ await expect(projected.locator('caption').filter({hasText:'设计 · 月计划'})).toHaveCount(1);
+ await expect(projected.locator('td[data-label="计划状态"]')).toHaveCount(0);
  await managerPage.locator('#overviewDiscipline').selectOption('工程');await expect(group.locator('.overview-monthly-plans tbody tr')).toHaveCount(1);await expect(group).not.toContainText('匿名独立设计计划');await expect(group.locator('.overview-core-nodes')).toContainText('匿名工程核心节点');await expect(group.locator('.overview-core-nodes')).not.toContainText('匿名未分配核心节点');await expect(display.locator('#meeting-screen')).toContainText(item.name);await expect(display.locator('#meeting-screen')).not.toContainText('匿名独立设计计划');await expect(display.locator('#meeting-screen')).not.toContainText('匿名未分配核心节点');
  await managerPage.getByRole('button',{name:'新增工作安排',exact:true}).click();await expect(managerPage.getByRole('combobox',{name:'工作安排专业',exact:true})).toHaveValue('工程');await managerPage.locator('[data-rich-editor-for^="overview_meeting_what_"] .ql-editor').fill('切换专业保留未保存安排');
  await managerPage.getByRole('button',{name:'暂停跟随',exact:true}).click();await managerPage.locator('#overviewDiscipline').selectOption('设计');await expect(group.locator('.overview-monthly-plans')).toContainText('匿名独立设计计划');await expect(group.locator('.overview-monthly-plans')).not.toContainText(item.name);await expect(managerPage.locator('[data-rich-editor-for^="overview_meeting_what_"] .ql-editor')).toContainText('切换专业保留未保存安排');await expect(display.locator('#meeting-screen')).toContainText(item.name);await expect(display.locator('#meeting-screen')).not.toContainText('匿名独立设计计划');
  await managerPage.getByRole('button',{name:'展示当前选择',exact:true}).click();await expect(display.locator('#meeting-screen')).toContainText('匿名独立设计计划');await expect(display.locator('#meeting-screen')).not.toContainText(item.name);await expect(display.locator('#meeting-screen')).not.toContainText('切换专业保留未保存安排');
  await managerPage.locator('#overviewDiscipline').selectOption('__unassigned__');await expect(group.locator('.overview-monthly-plans')).toContainText('暂无当月计划');await expect(group.locator('.overview-core-nodes')).toContainText('匿名未分配核心节点');await expect(group.locator('.overview-core-nodes')).not.toContainText('匿名工程核心节点');
- await managerPage.getByRole('button',{name:'恢复跟随',exact:true}).click();await expect(display.locator('#meeting-screen')).toContainText('匿名未分配核心节点');await expect(display.locator('#meeting-screen')).not.toContainText('匿名工程核心节点');
- await managerPage.locator('#overviewDiscipline').selectOption('');await expect(group.locator('.overview-monthly-plans tbody tr')).toHaveCount(2);await expect(display.locator('.meeting-plan-table tbody tr')).toHaveCount(2);
- await managerPage.locator('#overviewDiscipline').selectOption('设计');await managerPage.locator('#overviewFilter').selectOption('');await expect(managerPage.locator('#overviewDiscipline')).toHaveValue('');await managerPage.locator('#overviewFilter').selectOption('匿名住宅专业计划');
+ await managerPage.getByRole('button',{name:'恢复跟随',exact:true}).click();
+ await expect(display.locator('.meeting-topic')).toContainText('未归专业');await expect(projected).toContainText('所选项目和专业暂无工作计划。');
+ await expect(projected.locator('tbody tr')).toHaveCount(0);
+ await managerPage.locator('#overviewDiscipline').selectOption('');await expect(group.locator('.overview-monthly-plans tbody tr:has(td.overview-cell-content)')).toHaveCount(2);await expect(projected.locator('tbody tr')).toHaveCount(2);
+ await managerPage.locator('#overviewDiscipline').selectOption('设计');await managerPage.locator('#overviewFilter').selectOption(runtime.scope.project_id);await expect(managerPage.locator('#overviewDiscipline')).toHaveValue('');await managerPage.locator('#overviewFilter').selectOption('匿名住宅专业计划');
  await managerPage.setViewportSize({width:390,height:844});assert.equal(await managerPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await managerPage.setViewportSize({width:1560,height:1050});
  await managerPage.screenshot({path:path.join(artifacts,'residential-overview.png'),fullPage:true});await display.screenshot({path:path.join(artifacts,'residential-projection.png'),fullPage:true});
  assert.deepEqual((await admin.query('SELECT jsonb_agg(to_jsonb(r) ORDER BY id) state FROM public.reports r')).rows[0].state,reportsBefore);

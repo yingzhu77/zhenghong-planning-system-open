@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFile,mkdtemp,rm} from 'node:fs/promises';
+import filesystem,{readFile,mkdtemp,rm} from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
 import sharp from 'sharp';
@@ -9,6 +10,7 @@ import {watermarkLibraryFile} from '../server/library-watermark.mjs';
 import vm from 'node:vm';
 import {initializedDatabase,testPool} from './helpers/pglite-pool.mjs';
 import {seedDemo} from '../scripts/seed-demo.mjs';
+import {createApp} from '../server/app.mjs';
 import {listProjectLibrary,setLibraryPassword,unlockProjectLibrary,uploadProjectDocument,withdrawProjectDocument,loadProjectDocument} from '../server/project-library.mjs';
 
 const ops={id:'demo-ops'},pm={id:'demo-pm-com'},outside={id:'demo-pm-res'},session='a'.repeat(64),otherSession='b'.repeat(64),pid='demo-com';
@@ -16,9 +18,74 @@ const status=n=>error=>error.status===n;
 async function fixture(t){
  const db=await initializedDatabase(),admin=testPool(db,null),pool=testPool(db),dir=await mkdtemp(path.join(os.tmpdir(),'project-library-'));
  t.after(async()=>{await rm(dir,{recursive:true,force:true});await db.close();});
- await seedDemo(admin);await db.exec(await readFile(new URL('../db/020-project-library.sql',import.meta.url),'utf8'));
- return {db,admin,pool,dir};
+ const accounts=await seedDemo(admin);await db.exec(await readFile(new URL('../db/020-project-library.sql',import.meta.url),'utf8'));
+ return {db,admin,pool,dir,accounts};
 }
+test('drawing uploads and watermarked previews bound file work and allow retries',async t=>{
+ const f=await fixture(t),app=createApp({pool:f.pool,config:{uploadDir:f.dir,authCodeSecret:'local-file-capacity-test'}});
+ const server=app.listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const base='http://127.0.0.1:'+server.address().port,account=f.accounts.find(user=>user.id===ops.id);
+ const login=await fetch(base+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json',origin:base},
+  body:JSON.stringify({email:account.email,password:account.password})});
+ assert.equal(login.status,200);
+ const headers={cookie:login.headers.get('set-cookie').split(';')[0],origin:base};
+ const image=await sharp({create:{width:200,height:120,channels:3,background:'#fafafa'}}).png().toBuffer();
+ const disconnected=Promise.withResolvers();
+ server.prependListener('request',(req,res)=>{
+  if(req.headers['x-cancel-fixture']==='1')res.once('close',()=>disconnected.resolve());
+ });
+ // Pause only the first two ordinary file operations so that the checks don't depend on disk speed.
+ async function verifyCapacity(method,matches,request,busyCode,{cancelFirst=false}={}){
+  const original=filesystem[method],entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let calls=0;
+  const stub=t.mock.method(filesystem,method,async(...args)=>{
+   if(matches(args[0])&&++calls<=2){
+    if(calls===2)entered.resolve();
+    await release.promise;
+   }
+   return original(...args);
+  });
+  syncBuiltinESMExports();
+  const controller=new AbortController();
+  const active=[request(1,cancelFirst?controller.signal:undefined),request(2)];
+  try{
+   await Promise.race([entered.promise,...active.map(result=>result.then(()=>assert.fail('request ended before both files entered I/O')))]);
+   if(cancelFirst){
+    controller.abort();
+    await Promise.all([assert.rejects(active[0],{name:'AbortError'}),disconnected.promise]);
+   }
+   const busy=await request(3);
+   assert.equal(busy.status,429);
+   assert.equal((await busy.json()).error.code,busyCode);
+   assert.equal(calls,2);
+  }finally{
+   release.resolve();await Promise.allSettled(active);stub.mock.restore();syncBuiltinESMExports();
+  }
+  for(const result of await Promise.all(cancelFirst?active.slice(1):active))assert.equal(result.status,200);
+  assert.equal((await request(3)).status,200);
+ }
+ const drawings=path.join(f.dir,'drawings',pid);
+ await verifyCapacity('writeFile',name=>path.dirname(name)===drawings,(index,signal)=>{
+  const form=new FormData();
+  form.set('path','drawings/'+pid+'/drawing-'+index+'.png');form.set('file',new Blob([image],{type:'image/png'}),'drawing.png');
+  return fetch(base+'/api/files/upload',{method:'POST',headers:{...headers,...(signal?{'x-cancel-fixture':'1'}:{})},body:form,signal});
+ },'attachment_busy',{cancelFirst:true});
+ await setLibraryPassword(f.pool,ops,{project_id:pid,password:'Project123!'});
+ const row=await uploadProjectDocument(f.pool,ops,f.dir,{project_id:pid,filename:'资料.png'},image);
+ const unlocked=await fetch(base+'/api/project-library/unlock',{method:'POST',headers:{...headers,'content-type':'application/json'},
+  body:JSON.stringify({project_id:pid,password:'Project123!'})});
+ assert.equal(unlocked.status,200);
+ const stored=path.join(f.dir,'project-library',row.id+'.png');
+ const preview=()=>fetch(base+'/api/project-library/'+row.id+'?inline=1',{headers});
+ await verifyCapacity('readFile',name=>name===stored,preview,'library_busy');
+ await filesystem.rename(stored,stored+'.tmp');
+ try{
+  for(let index=0;index<2;index++)assert.equal((await preview()).status,404);
+ }finally{await filesystem.rename(stored+'.tmp',stored);}
+ assert.equal((await preview()).status,200);
+});
 test('project library minimal flow preserves originals and versions, scopes passwords per session and blocks unauthorized files',async t=>{
  const f=await fixture(t),image=await sharp({create:{width:800,height:400,channels:3,background:'#f1f1f1'}}).png().toBuffer();
  await setLibraryPassword(f.pool,ops,{project_id:pid,password:'Project123!'});

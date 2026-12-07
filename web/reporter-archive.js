@@ -137,7 +137,8 @@
     } else if (active === 'basic') {
       body = card('基本资料', fieldTable([['city', '所在城市'], ['owner_company', '开发主体'], ['open_date', '预计首次开盘'],
         ['handover_date', '预计首批交付'], ['land_cost', '土地款（万元）'], ['target_cost', '目标总成本（万元）'], ['target_price', '整盘均价（元/㎡）']]));
-      body += details('原有分期与销售资料', phaseTable()) + details('节点计划（' + milestones.length + '）', milestoneTable());
+      body += details('原有分期与销售资料', phaseTable());
+      if(!context.embedded && context.baselineEnabled!==false)body += details('节点计划（' + milestones.length + '）', milestoneTable());
     } else if (active === 'planning') {
       body = card('规划指标', fieldTable([['area', '用地面积（㎡）'], ['gfa', '总建筑面积（㎡）'], ['plot_gfa', '计容建筑面积（㎡）'],
         ['far', '容积率'], ['floors', '楼栋 / 层数'], ['parking', '车位（个）']]));
@@ -161,11 +162,12 @@
     }
 
     return (knowledge && global.ZHProjectKnowledge && !global.ZHProjectKnowledge.valid(knowledge)?'<div class="notice warn" role="status">方案资料暂无法读取，已显示原档案。请联系资料维护人员。</div>':'')
-      +(global.ZHProjectKnowledge && global.ZHProjectKnowledge.valid(knowledge)?'<div class="pk-legacy-link"><button type="button" class="btn ghost sm" onclick="ZHProjectKnowledge.home()">← 返回方案资料中心</button></div>':'')+'<div class="reporter-archive"><div class="card reporter-archive-toolbar"><div class="reporter-archive-project"><label for="reporterArchiveProject">项目</label>'
+      +(global.ZHProjectKnowledge && global.ZHProjectKnowledge.valid(knowledge)?'<div class="pk-legacy-link"><button type="button" class="btn ghost sm" onclick="ZHProjectKnowledge.home()">← 返回方案资料中心</button></div>':'')+'<div class="reporter-archive"><div class="card reporter-archive-toolbar">'
+      +(context.embedded?'':'<div class="reporter-archive-project"><label for="reporterArchiveProject">项目</label>'
       + '<select id="reporterArchiveProject" class="no-print" onchange="App.masterPick(this.value)">' + projects.map(function (project) {
         return '<option value="' + esc(project.id) + '"' + (project.id === context.pid ? ' selected' : '') + '>' + esc(project.name) + '</option>';
-      }).join('') + '</select><b class="reporter-archive-print-project">' + esc((projects.filter(function (p) { return p.id === context.pid; })[0] || {}).name || '') + '</b></div>'
-      + '<span class="hint">只读：由运营管理员统一维护</span>'
+      }).join('') + '</select><b class="reporter-archive-print-project">' + esc((projects.filter(function (p) { return p.id === context.pid; })[0] || {}).name || '') + '</b></div>')
+      + (!context.editable?'<span class="hint">只读：由运营管理员统一维护</span>':'')
       + (typeof fields.current_version === 'string' && fields.current_version.trim() ? '<span class="reporter-archive-version">当前项目版本：' + esc(fields.current_version) + '</span>' : '') + '</div>'
       + '<nav class="reporter-archive-tabs no-print" aria-label="项目资料分类">' + TABS.map(function (tab) {
         return '<button type="button" class="' + (active === tab.key ? 'on' : '') + '" aria-current="' + (active === tab.key ? 'page' : 'false')

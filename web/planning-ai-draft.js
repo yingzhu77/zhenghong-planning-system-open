@@ -2,6 +2,12 @@
 (function(global){
   'use strict';
   function copy(value){return JSON.parse(JSON.stringify(value));}
+  function restoreProgress(row, saved) {
+    if (Object.hasOwn(saved, 'prog')) row.prog = saved.prog;
+    else delete row.prog;
+    if (Object.hasOwn(saved, '_rich')) row._rich = copy(saved._rich);
+    else delete row._rich;
+  }
   function sourceIdentity(row){return row.monthly_plan_id?[row.monthly_plan_id,row.project_id || '']:[];}
   function signature(row){return JSON.stringify([row.source_id || '',row.mod || '',row.name || '',row.due || '',row.prog || '',row._rich || {},row.rich_text || null].concat(sourceIdentity(row)));}
   function fixed(row){return JSON.stringify([row.source_id || '',row.mod || '',row.name || '',row.due || '',row._rich && row._rich.mod || null,row._rich && row._rich.name || null].concat(sourceIdentity(row)));}
@@ -68,7 +74,7 @@
       ledger.splice.apply(ledger,[0,ledger.length].concat(nextEntries));
       if(!options.save())throw new Error('本机草稿保存失败，本次修改已撤回。请复制内容后重试。');
     }catch(error){
-      patches.forEach(function(entry){Object.keys(entry.row).forEach(function(key){delete entry.row[key];});Object.assign(entry.row,entry.before);});
+      patches.forEach(function(entry){restoreProgress(entry.row,entry.before);});
       ledger.splice.apply(ledger,[0,ledger.length].concat(beforeEntries));throw error;
     }
     transaction.rows.forEach(function(entry){entry.after=signature(rows[entry.index]);});transaction.entriesAfter=copy(ledger);
@@ -79,11 +85,10 @@
     if(!transaction || !current.canEdit || transaction.key!==current.key || transaction.identityKey!==current.identityKey)throw new Error('填报范围已变化，不能撤销其他范围的修改。');
     if(transaction.rows.some(function(entry){return !rows[entry.index] || signature(rows[entry.index])!==entry.after;}) || JSON.stringify(ledger)!==JSON.stringify(transaction.entriesAfter))throw new Error('草稿已有后续修改，不能直接撤销；请在对话中说明要调整哪一条。');
     var after=transaction.rows.map(function(entry){return copy(rows[entry.index]);}),afterEntries=copy(ledger);
-    function setRow(index,value){var row=rows[index];Object.keys(row).forEach(function(key){delete row[key];});Object.assign(row,copy(value));}
     try{
-      transaction.rows.forEach(function(entry){setRow(entry.index,entry.before);});ledger.splice.apply(ledger,[0,ledger.length].concat(copy(transaction.entriesBefore)));
+      transaction.rows.forEach(function(entry){restoreProgress(rows[entry.index],entry.before);});ledger.splice.apply(ledger,[0,ledger.length].concat(copy(transaction.entriesBefore)));
       if(!options.save())throw new Error('本机保存失败，未撤销。');
-    }catch(error){transaction.rows.forEach(function(entry,index){setRow(entry.index,after[index]);});ledger.splice.apply(ledger,[0,ledger.length].concat(afterEntries));throw error;}
+    }catch(error){transaction.rows.forEach(function(entry,index){restoreProgress(rows[entry.index],after[index]);});ledger.splice.apply(ledger,[0,ledger.length].concat(afterEntries));throw error;}
     return {message:'已撤销这次草稿修改，未提交周报。'};
   }
   global.PlanningAIDraft={items:items,entries:entries,preview:preview,apply:apply,undo:undo};
