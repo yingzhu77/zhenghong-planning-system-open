@@ -391,6 +391,30 @@ test('review queue pagination keeps its filter and explicitly requests all statu
   assert.equal(f.S.completionQueueIds.length, 0);
 });
 
+test('review queue sends the coordination scope before paging and omits it after clearing', async () => {
+  const f = fixture(); f.S.view = 'completion';
+  f.setHandler(operation => {
+    if (operation.table !== '@completions') return { data: f.tables[operation.table] || [] };
+    return { data: [], meta: { has_more: !operation.query.cursor, next_cursor: operation.query.cursor ? null : 'coordination-page' } };
+  });
+  await f.queryCompletions({ project_id: 'p1', status: 'pending', review_scope: 'coordination' });
+  await f.loadMoreCompletions();
+  const scoped = f.calls.filter(call => call.table === '@completions');
+  assert.equal(scoped.length, 2);
+  for (const { query } of scoped) {
+    assert.equal(query.review_scope, 'coordination');
+    assert.equal(query.project_id, 'p1');
+    assert.equal(query.status, 'pending');
+  }
+  assert.equal(scoped[0].query.cursor, undefined);
+  assert.equal(scoped[1].query.cursor, 'coordination-page');
+  await f.queryCompletions({ project_id: 'p1', status: 'pending', review_scope: '' });
+  const cleared = f.calls.filter(call => call.table === '@completions').at(-1).query;
+  assert.equal(cleared.review_scope, undefined);
+  assert.equal(cleared.project_id, 'p1');
+  assert.equal(cleared.cursor, undefined);
+});
+
 test('visible source status reads do not insert supplemental approvals into the paginated personal queue', async () => {
   const f = fixture('pm'); f.S.view = 'mline';
   f.setHandler(operation => {

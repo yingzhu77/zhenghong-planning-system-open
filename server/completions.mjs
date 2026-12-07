@@ -3,6 +3,7 @@ import { getProfile, withIdentity } from './database.mjs';
 import { HttpError } from './errors.mjs';
 import { resolveCompletionSource, preloadCompletionDeadlines, visibleCompletionPlanSql } from './completion-sources.mjs';
 import { validateRichText } from './rich-text.mjs';
+import { loadCoordinationReviewEvidence, lockReportEvidence } from './reported-completions.mjs';
 
 const statuses = ['pending', 'approved', 'rejected', 'withdrawn', 'reopened'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -112,7 +113,7 @@ export async function listCompletions(pool, user, request = {}) {
   const pid = request.project_id === undefined ? undefined : text(request.project_id, '项目', 200, true);
   if (request.status !== undefined && request.status !== 'all' && !statuses.includes(request.status)) fail(400, '申报处理状态不正确', 'invalid_completion');
   if (request.request_type !== undefined && !['completion', 'extension'].includes(request.request_type)) fail(400, '申报类别不正确', 'invalid_completion');
-  if (request.review_scope !== undefined && request.review_scope !== 'initiated') fail(400, '审核范围不正确', 'invalid_completion');
+  if (request.review_scope !== undefined && !['initiated','coordination'].includes(request.review_scope)) fail(400, '审核范围不正确', 'invalid_completion');
   const limit = request.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail(400, '每页申报数量须为1至500', 'invalid_completion');
   if (request.source_keys !== undefined && (!Array.isArray(request.source_keys) || request.source_keys.length > 500)) fail(400, '来源筛选最多500项', 'invalid_completion');
@@ -120,11 +121,13 @@ export async function listCompletions(pool, user, request = {}) {
   const after = cursor(request.cursor);
   return withIdentity(pool, user.id, async (client) => {
     const profile = await actor(client, user, ['pm', 'ops', 'president', 'pzo']);
+    if (request.review_scope==='coordination' && profile.role!=='ops') fail(403,'仅管理员可以集中查看协调需求完成申请','completion_forbidden');
     if (request.review_scope === 'initiated' && profile.role !== 'pm') fail(403, '仅发起人可读取本人协调审核栏', 'completion_forbidden');
     if (pid && !(await client.query('SELECT id FROM public.projects WHERE id=$1', [pid])).rows.length) fail(403, '无权查看此项目', 'completion_forbidden');
     const values = [], filters = [visibleCompletionPlanSql];
     const add = (sql, value) => { values.push(value); filters.push(sql.replace('?', '$' + values.length)); };
     if (request.review_scope === 'initiated') filters.push('app_private.is_initiator_coordination(kind,source_key,project_id,report_id) AND app_private.can_review_completion(kind,source_key,project_id,report_id)');
+    else if (request.review_scope==='coordination') filters.push("request_type='completion' AND app_private.is_initiator_coordination(kind,source_key,project_id,report_id)");
     else if (profile.role === 'pm' && recordId === undefined) add('owner_id=?', user.id);
     if (pid !== undefined) add('project_id=?', pid);
     if (recordId !== undefined) add('id=?', recordId);
@@ -164,10 +167,14 @@ export async function previewCompletion(pool, user, request) {
 }
 
 export async function requestCompletion(pool, user, request) {
-  input(request, ['source_key', 'source_version', 'expected_revision', 'completion_date', 'completion_note', 'request_type', 'requested_due', 'rich_text']);
+  input(request, ['source_key', 'source_version', 'expected_revision', 'completion_date', 'completion_note', 'request_type', 'requested_due', 'rich_text', 'feedback_report_id']);
   const key = sourceKey(request.source_key), expectedVersion = version(request.source_version);
   const type = request.request_type ?? 'completion';
   if (!['completion', 'extension'].includes(type)) fail(400, '申报类别不正确', 'invalid_completion');
+  const feedbackId = request.feedback_report_id;
+  if (feedbackId!==undefined && (type!=='completion' || typeof feedbackId!=='string' ||
+      !/^[1-9]\d{0,18}$/.test(feedbackId) || BigInt(feedbackId)>9223372036854775807n))
+    fail(400,'正式反馈周报标识不正确','invalid_completion');
   const completed = type === 'completion' ? date(request.completion_date) : null;
   const requestedDue = type === 'extension' ? date(request.requested_due, '申请延期日期') : null;
   if (type === 'extension' && request.completion_date != null || type === 'completion' && request.requested_due != null) fail(400, '申报日期与类别不符', 'invalid_completion');
@@ -176,6 +183,7 @@ export async function requestCompletion(pool, user, request) {
   if (request.expected_revision !== undefined) revision(request.expected_revision);
   return withIdentity(pool, user.id, async (client) => {
     const profile = await actor(client, user, ['pm']);
+    if (feedbackId) await lockReportEvidence(client,feedbackId);
     await lockSource(client, key);
     const source = await resolveCompletionSource(client, user, key);
     if (source.source_version !== expectedVersion) fail(409, '来源已变更，请重新预览后申报', 'source_changed');
@@ -193,8 +201,10 @@ export async function requestCompletion(pool, user, request) {
       if (request.expected_revision === undefined) fail(400, '请刷新申报版本后再操作', 'revision_required');
       if (prior.revision !== request.expected_revision) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
     } else if (request.expected_revision !== undefined) fail(409, '申报记录已变更，请刷新后重试', 'revision_conflict');
+    const snapshot = completionSourceSnapshot(source);
+    if (feedbackId) snapshot.coordination_review = await loadCoordinationReviewEvidence(client,user.id,feedbackId,key,source,completed);
     const values = [source.source_version, source.source_id || key.split(':').at(-1), source.report_id || null,
-      source.title, source.what, source.due || '', JSON.stringify(completionSourceSnapshot(source)), completed, note, JSON.stringify(rich)];
+      source.title, source.what, source.due || '', JSON.stringify(snapshot), completed, note, JSON.stringify(rich)];
     let saved;
     if (type === 'completion' && prior) {
       values.push(prior.id);
@@ -225,10 +235,13 @@ export async function reviewCompletion(pool, user, request) {
     await actor(client, user, ['ops', 'pm']);
     // Read the key before acquiring the shared source lock; re-read and lock
     // the request afterward so every writer uses the same lock order.
-    const keyRow = (await client.query('SELECT source_key,' + rowReviewPermission + ' AS allowed FROM public.completion_requests WHERE id=$1', [recordId])).rows[0];
+    const keyRow = (await client.query("SELECT source_key,source_snapshot->'coordination_review'->>'report_id' AS feedback_id,"
+      + rowReviewPermission + ' AS allowed FROM public.completion_requests WHERE id=$1', [recordId])).rows[0];
     if (!keyRow?.allowed) fail(403, '申报不存在或无权审核', 'completion_forbidden');
+    if (keyRow.feedback_id && decision==='approve') await lockReportEvidence(client,keyRow.feedback_id);
     await lockSource(client, keyRow.source_key);
-    const row = (await client.query('SELECT *,' + rowReviewPermission + ' AS allowed FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
+    const row = (await client.query('SELECT *,completion_date::text AS completion_date,' + rowReviewPermission
+      + ' AS allowed FROM public.completion_requests WHERE id=$1 FOR UPDATE', [recordId])).rows[0];
     if (!row?.allowed) fail(403, '申报不存在或当前审核权限已变更', 'completion_forbidden');
     if (row.revision !== expected) fail(409, '申报已更新，请刷新后重试', 'revision_conflict');
     await ensurePlanNodeVisible(client, row);
@@ -243,6 +256,19 @@ export async function reviewCompletion(pool, user, request) {
         fail(409, '来源不存在或当前承办范围已改变，请核实后退回', 'source_changed');
       }
       if (sourceChanged(row, source)) fail(409, '来源已变更，请核实后退回补充', 'source_changed');
+      const evidence = row.source_snapshot?.coordination_review;
+      if (evidence) {
+        if (evidence.report_id!==keyRow.feedback_id) fail(409,'完成反馈已更新，请刷新后再审核','source_changed');
+        let current;
+        try {
+          current = await loadCoordinationReviewEvidence(client,row.owner_id,evidence.report_id,row.source_key,source,row.completion_date);
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error;
+          fail(409,'本次正式完成反馈不可用或已变更，请核对后退回','source_changed');
+        }
+        if (current.report_week!==evidence.report_week || current.progress!==evidence.progress)
+          fail(409,'完成反馈已修改，请退回后由承办人重新申报','source_changed');
+      }
     }
     const next = { approve: 'approved', reject: 'rejected', reopen: 'reopened' }[decision];
     if (row.request_type === 'completion' && row.kind === 'milestone' && decision !== 'reject') {

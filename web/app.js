@@ -1650,7 +1650,7 @@
       reports.sort(function(a,b){return String(a.updated_at || a.submitted_at || '').localeCompare(String(b.updated_at || b.submitted_at || ''));});
       var entries=new Map();
       for(var report of reports)for(var row of report.progress_recognition || [])
-        entries.set(JSON.stringify([row.source_key,row.owner_id]),{...row,report_id:report.id});
+        entries.set(JSON.stringify([row.source_key,row.owner_id]),{...row,report_id:report.id,formal_report:report});
       recognitionCache={reports:S.reports,active:active,project:S.pmProject,period:S.pmPeriod,entries:entries};
     }
     return recognitionCache.entries.get(JSON.stringify([key,owner]));
@@ -1728,6 +1728,7 @@
   async function fetchCompletionData() {
     var query=Object.assign({limit:100},completionQuery());
     if(!query.status){if(S.profile.role==='ops')query.status='all';else delete query.status;}if(!query.project_id)delete query.project_id;
+    if(!query.review_scope || S.profile.role!=='ops')delete query.review_scope;
     var result=await reporterRequest('/api/completions/list',query);
     if(result.error)return result;
     var main=result.data || [], all=main.slice(), keys=completionSourceKeys();
@@ -1737,6 +1738,7 @@
   async function queryCompletions(query) {
     var uid=S.uid,session=S.session,epoch=dataEpoch,previous=S.completionQuery;
     S.completionQuery={project_id:query.project_id || '',status:query.status || ''};
+    if(query.review_scope && S.profile.role==='ops')S.completionQuery.review_scope=query.review_scope;
     var selected=JSON.stringify(S.completionQuery), ok=await loadData(['completions'],true);
     if(uid!==S.uid || session!==S.session || epoch!==dataEpoch || selected!==JSON.stringify(S.completionQuery))return false;
     if(!ok)S.completionQuery=previous;
@@ -1746,6 +1748,7 @@
     var meta=S.completionMeta || {};if(!meta.has_more || !meta.next_cursor)return true;
     var uid=S.uid,session=S.session,epoch=dataEpoch,query=Object.assign({limit:100},completionQuery()),selected=JSON.stringify(query),cursor=meta.next_cursor;
     if(!query.status){if(S.profile.role==='ops')query.status='all';else delete query.status;}if(!query.project_id)delete query.project_id;
+    if(!query.review_scope || S.profile.role!=='ops')delete query.review_scope;
     query.cursor=cursor;var result=await reporterRequest('/api/completions/list',query);
     if(uid!==S.uid || session!==S.session || epoch!==dataEpoch || selected!==JSON.stringify(Object.assign({limit:100},completionQuery())) || (S.completionMeta || {}).next_cursor!==cursor)return false;
     if(result.error)throw new Error(result.error.message || '审核记录读取失败');
@@ -3530,7 +3533,7 @@
           +'<br>最晚时间：'+esc(sd(row.effective_due || row.due))+' · '+esc(status)+'<br>本期进展：'+richItem(row,'progress',row.progress || '未填写');
       }));
     } else {
-      if (window.ReporterTasks) html += window.ReporterTasks.snapshotHtml(r);
+      if (window.ReporterTasks) html += window.ReporterTasks.snapshotHtml(r,{coordinationReview:options?.coordinationReview});
       if (window.CompletionReview) html += window.CompletionReview.snapshotsHtml(r);
       if (window.ReportAttachments) html += window.ReportAttachments.snapshotHtml(r, {linksOnly:!!(options && options.reference)});
     }
@@ -3539,7 +3542,7 @@
   function reportHistoryHtml(r) {
     var versions = (Array.isArray(r.history) ? r.history : []).filter(function (entry) { return entry && entry.data; });
     var html = '<p class="hint">每次重新提交会保存修改前的版本；下方按最新到最早排列。已保存的历史版本只读。</p>'
-      + '<details class="revision" open><summary>当前版本</summary>' + professionalOverviewButton(r,r) + reportSnapshotHtml(r) + '</details>';
+      + '<details class="revision" open><summary>当前版本</summary>' + professionalOverviewButton(r,r) + reportSnapshotHtml(r,{coordinationReview:S.profile?.role==='pm'}) + '</details>';
     for (var i = versions.length - 1; i >= 0; i--) {
       var version = versions[i], author = S.members.filter(function (member) { return member.user_id === version.by; })[0];
       html += '<details class="revision"><summary>历史版本 ' + (i + 1) + (i === 0 ? ' · 最早留存内容' : '') + '</summary>'
@@ -5184,7 +5187,7 @@
 
     var direct=(S.coordinationTasks || []).filter(function(row){return !S.filters.project || row.project_id===S.filters.project;});
     var directHtml='<section class="card"><div class="cardhd"><h3>独立协调事项<span class="chip">'+direct.length+' 项</span></h3></div><p class="muted">发起人可确认承办人的完成与延期申请。</p>'
-      +(S.profile.role==='ops'?'<p><button type="button" class="btn" onclick="App.view(\'completion\')">处理待审核销项</button></p>':'')
+      +(S.profile.role==='ops'?'<p><button type="button" class="btn" onclick="App.view(\'coordinationReview\')">审核协调需求</button></p>':'')
       +'<div class="tablewrap"><table><thead><tr><th>项目</th><th>发起人</th><th>承办人</th><th>具体事项</th><th>最晚日期</th><th>申报状态</th></tr></thead><tbody>'
       +(direct.length?direct.map(function(row){return '<tr><td>'+esc(projName(row.project_id))+'</td><td>'+esc(row.author_name || '')+'</td><td>'+esc(row.owner_name || '')+'</td><td style="white-space:pre-wrap">'+richItem(row,'what')+'</td><td>'+esc(sd(row.due))+'</td><td>'
         +(window.CompletionReview?window.CompletionReview.actionHtml(row.source_key || 'coord:'+row.project_id+':'+row.id,{owner_id:row.owner_id,readOnly:true}):'<span class="muted">等待承办人申报</span>')+'</td></tr>';}).join(''):'<tr><td colspan="6" class="empty">暂无独立协调事项。</td></tr>')+'</tbody></table></div></section>';
@@ -5836,6 +5839,14 @@
     },
     view: async function (v, archiveTarget, materialProject) {
       if (attachmentBusy()) return;
+      if(v==='coordinationReview' && S.profile?.role!=='ops')return;
+      if(S.profile?.role==='ops' && (v==='completion' || v==='coordinationReview')){
+        var selectedReview=Object.assign({},completionQuery());
+        if(v==='coordinationReview')selectedReview.review_scope='coordination';
+        else delete selectedReview.review_scope;
+        S.completionQuery=selectedReview;
+        v='completion';
+      }
       if((v==='presCom' || v==='presPzo') && S.profile && isPlanningManager()){
         var commercial=overviewChoices().find(function(group){return group.commercial;});
         if(!commercial)return;

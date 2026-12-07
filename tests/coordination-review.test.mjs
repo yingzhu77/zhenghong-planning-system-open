@@ -5,6 +5,7 @@ import { initializedDatabase, testPool } from './helpers/pglite-pool.mjs';
 import { withIdentity } from '../server/database.mjs';
 import { saveReporterTask } from '../server/reporter-tasks.mjs';
 import { listCompletions, previewCompletion, requestCompletion, reviewCompletion } from '../server/completions.mjs';
+import { annotateReportProgress } from '../server/reported-completions.mjs';
 
 const origin = { id: 'coord-origin' }, recipient = { id: 'coord-recipient' }, other = { id: 'coord-other' }, ops = { id: 'coord-ops' };
 const migration = await readFile(new URL('../db/016-coordination-origin-review.sql', import.meta.url), 'utf8');
@@ -205,4 +206,64 @@ test('missing or mismatched coordination bindings never fall back to operator re
     }
   }
   assert.equal((await listCompletions(f.pool, recipient, { id: request.id }))[0].can_review, false);
+});
+
+test('协调需求完成申请不限周次，依正式反馈申报并防止重复和过期审批', async t => {
+  const f = await fixture(t);
+  const week = '2020-11-30', sourceWeek = '2020-11-09', completedOn = '2020-12-02';
+  await f.admin.query("UPDATE public.reports SET period=$1,submitted_at='2020-11-11T03:00:00Z' WHERE id=$2", [sourceWeek, f.report.id]);
+  await f.admin.query("UPDATE public.reports SET period=$1,submitted_at='2020-12-01T03:00:00Z' WHERE id=$2", [week, f.foreignKey.split(':')[2]]);
+  const key = f.key('directed-completion'), manualKey = f.key('second-completion'), partialKey = f.key('unknown-deadline');
+  const formal = [
+    { source_key: key, owner_id: recipient.id, status: 'open', what: f.coords[0].what, progress: '已完成', source_period: sourceWeek },
+    { source_key: manualKey, owner_id: recipient.id, status: 'completed', what: f.coords[1].what, progress: '资料已全部核对', source_period: sourceWeek },
+    { source_key: partialKey, owner_id: recipient.id, status: 'completed', what: f.coords[2].what, progress: '部分完成，仍需验收', source_period: sourceWeek },
+    { source_key: f.foreignKey, owner_id: recipient.id, status: 'completed', what: '其他人发起需求', progress: '已完成', source_period: week },
+  ];
+  const [feedback] = (await f.admin.query(`INSERT INTO public.reports(project_id,period,author_id,author_name,line,biz,submitted_at,updated_at)
+    VALUES('coord-alpha',$1,$2,'匿名承办人','工程',jsonb_build_object('followups',$3::jsonb),'2020-12-04T03:00:00Z','2020-12-04T03:00:00Z')
+    RETURNING id::text,project_id,author_id,period,biz,submitted_at,updated_at`, [week, recipient.id, JSON.stringify(formal)])).rows;
+  const recognized = annotateReportProgress(feedback).progress_recognition;
+  assert.equal(recognized.find(row => row.source_key === key).coordination_review_candidate, true);
+  assert.equal(recognized.find(row => row.source_key === partialKey).coordination_review_candidate, undefined);
+
+  await assert.rejects(apply(f, partialKey, recipient, { completion_date: completedOn, feedback_report_id: feedback.id }), { status: 409, code: 'reported_completion' });
+  await assert.rejects(apply(f, key, recipient, { completion_date: '2020-12-05', feedback_report_id: feedback.id }), { status: 400, code: 'reported_completion' });
+  await assert.rejects(apply(f, key, recipient, { completion_date: completedOn, feedback_report_id: f.report.id }), { status: 403, code: 'reported_completion' });
+  const legacy = await apply(f, manualKey);
+  const handover = await apply(f, f.handover);
+  assert.equal(legacy.source_snapshot.coordination_review, undefined);
+  const application = await apply(f, key, recipient, { completion_date: completedOn, feedback_report_id: feedback.id });
+  const sameWeek = await apply(f, f.foreignKey, recipient, { completion_date: completedOn, feedback_report_id: feedback.id });
+  assert.equal(application.status, 'pending');
+  assert.deepEqual(application.source_snapshot.coordination_review, { report_id: feedback.id, report_week: week, progress: '已完成' });
+  await assert.rejects(apply(f, key, recipient, { completion_date: completedOn, feedback_report_id: feedback.id }), { status: 409, code: 'invalid_transition' });
+  for (const caller of [origin, recipient, other]) {
+    await assert.rejects(listCompletions(f.pool, caller, { review_scope: 'coordination' }), { status: 403 });
+  }
+  assert.equal((await listCompletions(f.pool, ops, { id: handover.id }))[0].id, handover.id);
+  const query = { review_scope: 'coordination', status: 'pending', limit: 1 };
+  const page = await listCompletions(f.pool, ops, query);
+  assert.equal(page.meta.has_more, true);
+  const next = await listCompletions(f.pool, ops, { ...query, cursor: page.meta.next_cursor });
+  const last = await listCompletions(f.pool, ops, { ...query, cursor: next.meta.next_cursor });
+  assert.equal(last.meta.has_more, false);
+  assert.deepEqual(new Set([...page, ...next, ...last].map(row => row.id)), new Set([application.id, sameWeek.id, legacy.id]));
+  assert.deepEqual(await listCompletions(f.pool, ops, { ...query, project_id: 'coord-private' }), []);
+
+  await f.admin.query("DELETE FROM public.reports WHERE id=$1", [feedback.id]);
+  await assert.rejects(reviewCompletion(f.pool, ops, review(application)), { status: 409, code: 'source_changed' });
+  await f.admin.query(`INSERT INTO public.reports(id,project_id,period,author_id,author_name,line,biz,submitted_at,updated_at) OVERRIDING SYSTEM VALUE
+    VALUES($1,'coord-alpha',$2,$3,'匿名承办人','工程',jsonb_build_object('followups',$4::jsonb),'2020-12-04T03:00:00Z','2020-12-04T03:00:00Z')`,
+    [feedback.id, week, recipient.id, JSON.stringify([{ ...formal[0], status: 'completed', progress: '已全部完成' }, ...formal.slice(1)])]);
+  await assert.rejects(reviewCompletion(f.pool, ops, review(application)), { status: 409, code: 'source_changed' });
+  const rejected = await reviewCompletion(f.pool, ops, review(application, 'reject', '正式周报反馈已修改'));
+  const refiled = await apply(f, key, recipient, { completion_date: completedOn, feedback_report_id: feedback.id, expected_revision: rejected.revision });
+  assert.equal(refiled.id, application.id);
+  const approved = await reviewCompletion(f.pool, ops, review(refiled));
+  assert.equal(approved.reviewer_id, ops.id);
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.source_snapshot.coordination_review.progress, '已全部完成');
+  const remaining = await listCompletions(f.pool, ops, { review_scope: 'coordination' });
+  assert.deepEqual(new Set(remaining.map(row => row.id)), new Set([legacy.id,sameWeek.id]));
 });

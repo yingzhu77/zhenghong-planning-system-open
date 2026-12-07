@@ -410,7 +410,9 @@
       + (visible.length ? visible.map(function (entry) {
         var row=entry.row,index=entry.index;
         var owner=row.owner_id || S.uid, canEdit=editable && !row.submitted;
-        var inferred=!canEdit && global.CompletionReview?.reportedStatus?.(row.source_key,{owner_id:owner,readOnly:owner!==S.uid});
+        var formal=published && row.submitted ? published : !collaboration ? S.pmReport : null;
+        var submittedReview=global.CompletionReview?.coordinationFeedbackAction?.(row.source_key,formal,row);
+        var inferred=!canEdit && !submittedReview && global.CompletionReview?.reportedStatus?.(row.source_key,{owner_id:owner,readOnly:owner!==S.uid});
         var effectiveDue=row.effective_due || dueFor(row.source_key,row.due,owner);
         return '<tr data-followup-key="'+esc(row.source_key)+'" data-followup-index="'+index+'"><td data-label="类别"><b>' + esc(pendingCategory(row)) + '</b></td>'
           + '<td data-label="提出人">'+esc(pendingProposer(row))+'<div class="muted">'+origin(row)+'</div></td>'
@@ -421,9 +423,9 @@
           + '<td data-label="本期进展">'+(canEdit?'<label class="reporter-followup-status">处理状态<select id="followup_status_' + index + '" aria-label="同步事项处理状态">' + options(row.status) + '</select></label>'
           + '<textarea id="followup_progress_' + index + '" data-rich rows="2" aria-label="同步事项本期进展" placeholder="填写本期进展、结果或暂无进展的原因">' + esc(row.progress) + '</textarea>'
           + (row.meeting_conflict ? '<div class="reporter-source-note" role="alert">其他入口已有更新，本机输入保留。<div class="reporter-conflict-actions"><button type="button" class="btn ghost sm" onclick="ReporterTasks.resolveMeeting('+index+',false)">采用最新进展</button><button type="button" class="btn ghost sm" onclick="ReporterTasks.resolveMeeting('+index+',true)">保留本机进展</button></div></div>' : '')
-          + (owner===S.uid?'<div class="reporter-followup-actions">'+reviewAction(row.source_key)+'</div>':'')
+          + (owner===S.uid?'<div class="reporter-followup-actions">'+(submittedReview || reviewAction(row.source_key))+'</div>':'')
           :published && !row.submitted?'<div class="reporter-feedback-state">待补填 · 未纳入已提交周报</div>'
-          :cfg.richItem(row,'progress','本期未填写')+'<div class="reporter-feedback-state">'+(inferred || esc(statusText(row.status)))+'</div>')
+          :cfg.richItem(row,'progress','本期未填写')+'<div class="reporter-feedback-state">'+(submittedReview || inferred || esc(statusText(row.status)))+'</div>')
           + (row.filled_by && row.filled_by!==owner?'<div class="muted">由 '+esc(row.filled_by_name || '本周负责人')+' 代填</div>':'')+'</td>'
           + '</tr>';
       }).join('') : '<tr><td colspan="5" class="empty">' + (collaboration?.error?'待办读取失败，请更新后重试。'
@@ -626,7 +628,7 @@
     return { get: function () { return owner._rich && owner._rich[key] || (global.ZHRichText && global.ZHRichText.doc(owner, key)); },
       set: function (doc) { owner._rich = owner._rich || {}; owner._rich[key] = doc; if (global.ZHRichText) owner[key] = global.ZHRichText.text(doc); } };
   }
-  function snapshotHtml(report) {
+  function snapshotHtml(report, options) {
     var biz = report && report.biz;
     if (!biz || !Object.prototype.hasOwnProperty.call(biz, 'followups')) return '';
     var checked = inspectRows(biz.followups), list = checked.rows;
@@ -634,7 +636,8 @@
     if (global.ZHRichText) global.ZHRichText.attach(report);
     return '<section class="reporter-followup-snapshot"><h4>同步事项</h4>' + (approvalMode() ? '<p class="muted">以下为当期本人反馈；完成审核以当前审核记录为准。</p>' : '') + (checked.issue ? '<p class="reporter-source-note" role="alert">' + esc(INVALID_ROWS) + '</p>' : '') + list.map(function (row) {
       return '<article class="reporter-followup"><b>' + esc(row.title || '同步事项') + '</b><p class="muted">' + origin(row) + '</p><div>' + cfg.richItem(row, 'what') + '</div>'
-        + reopenedHtml(row) + '<p>最晚时间：' + esc(row.due || '未设置') + ' · ' + STATUS[state(row.status)] + '</p><div>本期进展：' + cfg.richItem(row, 'progress', '未填写') + '</div></article>';
+        + reopenedHtml(row) + '<p>最晚时间：' + esc(row.due || '未设置') + ' · ' + STATUS[state(row.status)] + '</p><div>本期进展：' + cfg.richItem(row, 'progress', '未填写') + '</div>'
+        + (options?.coordinationReview ? global.CompletionReview?.coordinationFeedbackAction?.(row.source_key,report,row) || '' : '') + '</article>';
     }).join('') + '</section>';
   }
   global.ReporterTasks = { configure: configure, pendingHtml:pendingHtml, displayTitle:displayTitle, feedbackFor:currentFeedback, openFeedback:openFeedback, workbenchHtml: workbenchHtml, requirementsHtml: requirementsHtml, renderAdmin: renderAdmin, filterProject: filterProject, filterKind: filterKind, setKind: setKind, loadPeople: loadPeople, retryPeople: retryPeople, formHtml: formHtml, prepare: prepare, capture: capture,

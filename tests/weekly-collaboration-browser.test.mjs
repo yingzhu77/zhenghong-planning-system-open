@@ -819,23 +819,63 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   assert.equal(official.get(delegatedKey).owner_id,'design-pilot-editor');
   assert.equal(official.get(delegatedKey).progress,delegatedFeedback);
   assert.equal(official.get(delegatedKey).filled_by,'design-pilot-lead');
-  const [auto]=(await fixture.admin.query('SELECT owner_id,reviewer_name,status FROM public.completion_requests WHERE source_key=$1',[followupKey])).rows;
-  assert.deepEqual(auto,{owner_id:'design-pilot-editor',reviewer_name:'系统识别',status:'approved'});
+  const automated=(await fixture.admin.query('SELECT source_key FROM public.completion_requests WHERE source_key=ANY($1::text[])',[[
+    followupKey,delegatedKey
+  ]])).rows;
+  assert.deepEqual(automated,[],'coordination feedback awaits review even when the formal progress names an actual date');
   const noDateRow=followupRow(editor,delegatedKey);
-  await expect(noDateRow).toContainText('已完成 · 待补日期',{timeout:18000});
-  await expect(followupRow(editor)).toContainText('按时完成 · 系统识别');
+  const priorReviewButton=noDateRow.getByRole('button',{name:'提交管理员审核',exact:true});
+  await expect(priorReviewButton).toBeVisible({timeout:18000});
+  await expect(followupRow(editor).getByRole('button',{name:'提交管理员审核',exact:true})).toBeVisible();
+  await expect(followupRow(lead,delegatedKey).getByRole('button',{name:'提交管理员审核',exact:true})).toHaveCount(0);
+  await followupRow(editor).getByRole('button',{name:'提交管理员审核',exact:true}).click();
+  const requestDialog=editor.getByRole('dialog',{name:'事项申报与审核'});
+  await expect(requestDialog.getByLabel('实际完成日期')).toHaveValue(fixture.week);
+  await requestDialog.getByRole('button',{name:'关闭审核详情'}).click();
   await noDateRow.screenshot({path:artifacts+'/reported-completion-date.png'});
   const crossOwner=await lead.request.post(fixture.base+'/api/completions/progress-date',{headers,data:{
     report_id:String(report.id),source_key:delegatedKey,completion_date:fixture.week
   }});
   assert.equal(crossOwner.status(),403);
-  await noDateRow.getByLabel('实际完成日期').fill(fixture.week);
-  const [dateSaved]=await Promise.all([
-    editor.waitForResponse(response=>response.url().endsWith('/api/completions/progress-date')),
-    noDateRow.getByRole('button',{name:'保存并销项'}).click()
+  const oldShortcut=await editor.request.post(fixture.base+'/api/completions/progress-date',{headers,data:{
+    report_id:String(report.id),source_key:delegatedKey,completion_date:fixture.week
+  }});
+  assert.equal(oldShortcut.status(),409);
+  await priorReviewButton.click();
+  await expect(requestDialog.getByLabel('完成说明')).toHaveValue(delegatedFeedback);
+  await requestDialog.getByLabel('实际完成日期').fill(fixture.week);
+  const [submittedForReview]=await Promise.all([
+    editor.waitForResponse(response=>response.url().endsWith('/api/completions/request')),
+    requestDialog.getByRole('button',{name:'提交管理员审核',exact:true}).click()
   ]);
-  assert.equal(dateSaved.status(),200,JSON.stringify((await dateSaved.json()).error));
-  await expect(noDateRow).toContainText('按时完成 · 系统识别');
+  const submittedBody=await submittedForReview.json();
+  assert.equal(submittedForReview.status(),200,JSON.stringify(submittedBody.error));
+  assert.equal(submittedBody.data.status,'pending');
+  assert.equal(submittedBody.data.source_snapshot.coordination_review.report_id,String(report.id));
+  await requestDialog.getByRole('button',{name:'关闭审核详情'}).click();
+  await expect(noDateRow).toContainText('待审核');
+  await ops.getByRole('button',{name:'事项管理',exact:true}).click();
+  await ops.getByRole('button',{name:'完成与延期审核',exact:true}).click();
+  const reviewQueue=ops.locator('.completion-queue');
+  await reviewQueue.getByLabel('审核范围').selectOption('coordination');
+  const reviewRow=reviewQueue.getByRole('row').filter({hasText:delegatedFollowup});
+  await expect(reviewRow).toContainText('正式反馈周 '+fixture.week);
+  await reviewRow.getByRole('button',{name:'审核销项',exact:true}).click();
+  const reviewDialog=ops.getByRole('dialog',{name:'事项申报与审核'});
+  await expect(reviewDialog.getByText('周报原反馈',{exact:true})).toBeVisible();
+  await expect(reviewDialog).toContainText(delegatedFeedback);
+  await expect(reviewDialog).toContainText(fixture.week);
+  const [reviewed]=await Promise.all([
+    ops.waitForResponse(response=>response.url().endsWith('/api/completions/review')),
+    reviewDialog.getByRole('button',{name:'通过并销项',exact:true}).click()
+  ]);
+  const reviewedBody=await reviewed.json();
+  assert.equal(reviewed.status(),200,JSON.stringify(reviewedBody.error));
+  assert.equal(reviewedBody.data.status,'approved');
+  assert.equal(reviewedBody.data.reviewer_id,'demo-ops');
+  await reviewDialog.getByRole('button',{name:'关闭审核详情'}).click();
+  await editor.getByRole('button',{name:'更新待办事项',exact:true}).click();
+  await expect(noDateRow).toContainText('由 匿名设计提报人 代填');
   assert.deepEqual(report.coord_items.map(row=>[row.source_id,row.who_id,row.what,row.by]),[
     [savedRow.source_id,receiver,outgoing,fixture.week]
   ]);
@@ -892,7 +932,13 @@ test('已确认月计划下两人可补充本周事项，负责人提交后同�
   const selectRow=amendment.getByLabel('选择事项');
   const originalField=amendment.getByRole('textbox',{name:'当周进展',exact:true});
   await protectedReport.click();
-  await expect(amendment.locator('[data-amend-summary]')).toHaveText('3 项受保护（只读） · 1 项可修改');
+  await expect(amendment.locator('[data-amend-summary]')).toHaveText('2 项受保护（只读） · 2 项可修改');
+  const followupOption=key=>'followups:'+report.biz.followups.findIndex(row=>row.source_key===key);
+  await selectRow.selectOption(followupOption(delegatedKey));
+  await expect(amendment.locator('[data-amend-fields]')).toContainText(delegatedFeedback);
+  await expect(amendment.locator('[data-amend-fields] [contenteditable="true"]')).toHaveCount(0);
+  await selectRow.selectOption(followupOption(followupKey));
+  await expect(amendment.locator('[data-amend-fields] [contenteditable="true"]')).toHaveCount(1);
   await selectRow.selectOption('items:1');
   await expect(amendment.locator('[data-amend-fields]')).toContainText('完成。');
   await expect(amendment.locator('[data-amend-fields] [contenteditable="true"]')).toHaveCount(0);

@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
   var cfg, S, identity, sessionIdentity, modal = null, nextToken = 1, links = new Map(), tokens = new Map();
-  var queueFilters = { project_id: '', kind: '', status: '' };
+  var queueFilters = { project_id: '', kind: '', status: '', review_scope: '' };
   var queryBusy = false, pageBusy = false, queueError = '', pendingQuery = null, queueContext = null, queueEpoch = 0;
   var initiated = null, initiatedEpoch = 0;
   var renderLookup = null;
@@ -15,7 +15,7 @@
   }
   function configure(options) {
     if (identity !== options.S.uid || sessionIdentity !== options.S.session) {
-      modal = null; links.clear(); tokens.clear(); queueFilters = { project_id: '', kind: '', status: '' };
+      modal = null; links.clear(); tokens.clear(); queueFilters = { project_id: '', kind: '', status: '', review_scope: '' };
       queryBusy = false; pageBusy = false; queueError = ''; pendingQuery = null; queueContext = null; queueEpoch++;
       resetInitiated();
       identity = options.S.uid; sessionIdentity = options.S.session;
@@ -131,10 +131,12 @@
     if (cfg.saveDraft) cfg.saveDraft();
   }
   function register(key, options) {
-    var opts = options || {}, owner = opts.owner_id || S.uid, cacheKey = JSON.stringify([key, owner, !!opts.readOnly, opts.id || '', !!opts.initiated]);
+    var opts = options || {}, owner = opts.owner_id || S.uid;
+    var feedback = opts.feedback, cacheKey = JSON.stringify([key, owner, !!opts.readOnly, opts.id || '', !!opts.initiated,
+      feedback?.report_id || '', feedback?.row?.progress || '', feedback?.completed_on || '']);
     if (links.has(cacheKey)) return links.get(cacheKey);
     var token = nextToken++;
-    links.set(cacheKey, token); tokens.set(token, { key: key, options: { owner_id: owner, readOnly: !!opts.readOnly, id: opts.id, initiated: !!opts.initiated } });
+    links.set(cacheKey, token); tokens.set(token, { key: key, options: { owner_id: owner, readOnly: !!opts.readOnly, id: opts.id, initiated: !!opts.initiated, feedback: feedback } });
     return token;
   }
   function recognitionFor(key, options) {
@@ -142,17 +144,17 @@
     var found = opts.report
       ? opts.report.progress_recognition?.find(function (entry) { return entry.source_key === key && entry.owner_id === owner; })
       : cfg.recognition?.(key, owner);
-    return found && {...found,report_id:opts.report?.id || found.report_id};
+    return found && {...found,report_id:opts.report?.id || found.report_id,formal_report:opts.report || found.formal_report};
   }
   function canEnterReportedDate(found, owner) {
-    return found?.status === 'awaiting_date' && found.report_id && owner === S.uid && role() === 'pm';
+    return found?.status === 'awaiting_date' && !found.coordination_review_candidate && found.report_id && owner === S.uid && role() === 'pm';
   }
   function recognitionHtml(key, owner, found, allowDate) {
     if (!found) return '';
     var label = { incomplete:'未完成', unclear:'进展待明确', date_conflict:'实际完成时间与反馈日期不一致', awaiting_date:'已完成 · 待补日期',
       on_time:'完成情况待核对', late:'完成情况待核对', completed_without_deadline:'完成情况待核对' }[found.status];
     if (!label) return '';
-    var html = '<span class="completion-badge completion-none">' + label + '</span>';
+    var html = '<span class="completion-badge completion-none">' + (found.coordination_review_candidate ? '已反馈完成 · 待提交审核' : label) + '</span>';
     if (!allowDate || !canEnterReportedDate(found,owner)) return html;
     var token = register(key, { owner_id:owner });
     return '<span class="reported-completion-date" data-completion-report="' + esc(found.report_id) + '">' + html
@@ -183,6 +185,11 @@
     var opts = options || {}, row = find(key, opts.owner_id), owner = opts.owner_id || S.uid;
     var readonly = !!opts.readOnly || !(role() === 'pm' && owner === S.uid || canReview(row));
     var feedback = (!row || isExtension(row) && row.status!=='pending') && recognitionFor(key,opts);
+    if (!readonly && feedback?.coordination_review_candidate) {
+      var report = feedback.formal_report;
+      var coordinationReview = coordinationFeedbackAction(key, report);
+      if (coordinationReview) return coordinationReview;
+    }
     var recognized = recognitionHtml(key,owner,feedback,!readonly);
     if (!readonly && canEnterReportedDate(feedback,owner)) return recognized;
     var html = recognized || badgeRow(row);
@@ -192,6 +199,26 @@
     var label = opts.label || (readonly ? '查看审核' : canReview(row) && row.status === 'pending' ? '审核' : role() === 'ops' ? '查看详情'
       : !row || isExtension(row) && row.status !== 'pending' || ['rejected', 'withdrawn', 'reopened'].includes(row.status) ? '完成／延期申报' : '查看申请');
     return '<span class="completion-actions">' + html + '<button type="button" class="btn completion-action" onclick="CompletionReview.openKey(' + token + ')">' + esc(label) + '</button></span>';
+  }
+  function coordinationFeedbackAction(key, report, displayRow) {
+    if (!cfg || role() !== 'pm' || !isCoordination(key) || !report?.id || !report.submitted_at || !Array.isArray(report.biz?.followups)) return '';
+    var owner = displayRow ? displayRow.owner_id || report.author_id : S.uid;
+    if (owner !== S.uid) return '';
+    var matches = report.biz.followups.filter(function (item) {
+      return item?.source_key === key && (item.owner_id || report.author_id) === owner;
+    });
+    var row = matches.length === 1 ? matches[0] : null;
+    if (!row || !row.progress?.trim?.()) return '';
+    var found = recognitionFor(key, { report: report, owner_id: owner });
+    if (!found?.coordination_review_candidate || found.status === 'incomplete'
+      || row.status !== 'completed' && !['awaiting_date', 'on_time', 'late', 'completed_without_deadline'].includes(found.status)) return '';
+    var application = find(key, owner);
+    if (application?.status === 'pending' || application?.status === 'approved' && !isExtension(application)) {
+      return actionHtml(key, {owner_id:owner, report:report});
+    }
+    var token = register(key, {owner_id:owner, feedback:{report_id:String(report.id), completed_on:found.completed_on,
+      row: row.progress === displayRow?.progress ? displayRow : row}});
+    return '<button type="button" class="btn completion-action" onclick="CompletionReview.openKey(' + token + ')">提交管理员审核</button>';
   }
   function read(id, fallback) { var el = global.document && global.document.getElementById(id); return el ? String(el.value || '') : fallback; }
   function capture(m) {
@@ -215,13 +242,16 @@
   async function open(key, options) {
     var opts = options || {}, row = find(key, opts.owner_id, opts.id), owner = opts.owner_id || S.uid;
     var readonly = !!opts.readOnly || !(role() === 'pm' && owner === S.uid || canReview(row));
+    var feedback = readonly || row?.status === 'pending' || row?.status === 'approved' && !isExtension(row) ? null : opts.feedback;
     stash(readonly);
     var m = { key: key, owner_id: owner, readOnly: readonly, row: row, record_id: opts.id, initiated: !!opts.initiated,
-      preview: row && snapshot(row), loading: false, busy: false, error: '', context: context(),
-      completion_date: row && row.completion_date || today(), completion_note: isExtension(row) && row.status === 'approved' ? '' : row && row.completion_note || '', review_note: '',
-      request_type: isExtension(row) && row.status !== 'approved' ? 'extension' : 'completion', requested_due: row && row.requested_due || '' };
+      preview: row && snapshot(row), loading: false, busy: false, error: '', context: context(), feedback: feedback,
+      completion_date: feedback ? feedback.completed_on || '' : row && row.completion_date || today(),
+      completion_note: feedback ? feedback.row.progress : isExtension(row) && row.status === 'approved' ? '' : row && row.completion_note || '', review_note: '',
+      request_type: !feedback && isExtension(row) && row.status !== 'approved' ? 'extension' : 'completion', requested_due: row && row.requested_due || '' };
     modal = m;
-    if (row && !(isExtension(row) && row.status === 'approved')) copyRich(row, m, { completion_note: 'completion_note' });
+    if (feedback) copyRich(feedback.row, m, { progress: 'completion_note' });
+    else if (row && !(isExtension(row) && row.status === 'approved')) copyRich(row, m, { completion_note: 'completion_note' });
     if (role() !== 'pm' || owner !== S.uid || readonly || (row && row.status === 'approved' && !isExtension(row))) { cfg.render(); return; }
     m.loading = true; cfg.render();
     try {
@@ -290,7 +320,7 @@
     capture(m); stash(false);
     if (m.row && (m.row.status === 'pending' || m.row.status === 'approved' && !isExtension(m.row))) return cfg.toast('当前申请尚不可重复提交，请先核对审核状态', 'err');
     if (!m.preview || !m.preview.source_version) return cfg.toast('请先刷新并核对事项来源', 'err');
-    if (m.request_type === 'extension') {
+    if (!m.feedback && m.request_type === 'extension') {
       var requested = new Date(m.requested_due + 'T00:00:00Z'), due = m.preview.effective_due || m.preview.due || '';
       if (!/^\d{4}-\d{2}-\d{2}$/.test(m.requested_due) || !Number.isFinite(requested.getTime()) || requested.toISOString().slice(0, 10) !== m.requested_due) return cfg.toast('请填写有效的申请延期日期', 'err');
       if (due && m.requested_due <= due) return cfg.toast('申请延期日期须晚于当前执行截止时间', 'err');
@@ -302,9 +332,10 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(m.completion_date) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== m.completion_date) return cfg.toast('请填写有效的实际完成日期', 'err');
     if (!m.completion_note.trim()) return cfg.toast('请填写完成说明，供' + reviewerName(m.key, m.row) + '逐条审核', 'err');
     var payload = { source_key: m.key, source_version: m.preview.source_version, completion_date: m.completion_date, completion_note: m.completion_note.trim(), rich_text: noteFormatting(m, 'completion_note', m.completion_note.trim()) };
+    if (m.feedback) payload.feedback_report_id = m.feedback.report_id;
     var prior = completionRow(m.key, m.owner_id);
     if (prior) payload.expected_revision = prior.revision;
-    return mutate('/api/completions/request', payload, '完成申请已提交；' + reviewerName(m.key, m.row) + '审核通过前继续滚动');
+    return mutate('/api/completions/request', payload, m.feedback ? '已提交管理员审核，审核通过后销项' : '完成申请已提交；' + reviewerName(m.key, m.row) + '审核通过前继续滚动');
   }
   async function review(decision) {
     var m = modal;
@@ -328,7 +359,7 @@
   function dateChanged() { var m = modal; if (!m || m.busy || m.loading) return; capture(m); cfg.render(); }
   function detail(m) {
     var row = m.row, source = m.preview || row && snapshot(row) || {};
-    var recordSource=row && snapshot(row), monthlyReview=recordSource?.monthly_summary_review;
+    var recordSource=row && snapshot(row), monthlyReview=recordSource?.monthly_summary_review, coordination=recordSource?.coordination_review;
     return '<div class="completion-detail"><h4>' + esc(source.title || row && row.title || '事项资料') + '</h4><div class="completion-source-content">' + sourceWhat(source, row) + '</div>'
       + '<p class="muted">' + (row && role() === 'ops' ? esc(projectName(row.project_id)) + ' · ' : '')
       + esc(KIND[source.kind || row && row.kind] || '工作事项') + ' · 原计划日期：' + esc(source.original_due || source.due || row && row.due || '未设置')
@@ -336,6 +367,8 @@
       + (row ? '<p>承办人：' + esc(row.owner_name || row.owner_id) + '　' + badgeRow(row) + '</p>'
         + (monthlyReview ? '<p class="muted">销项依据：'+esc(String(recordSource.plan_month || '').slice(0,7))+' 月度完成汇总 · '+esc(recordSource.line)+
           ' · 第'+esc(monthlyReview.item_number)+'项 · 原表版本 '+esc(monthlyReview.summary_version)+'</p>' : '')
+        + (coordination ? '<p class="muted">正式反馈周 '+esc(coordination.report_week)+'</p>'
+          + '<p class="completion-source-content"><b>周报原反馈</b><br>'+esc(coordination.progress)+'</p>' : '')
         + (isExtension(row) ? '<p>申请延期至：' + esc(row.requested_due || '未填写') + '</p><p class="completion-source-content">延期原因：' : '<p>实际完成日期：' + esc(row.completion_date || '未填写')
           + (row.completion_category ? ' · ' + categoryLabel(row) : '') + '</p><p class="completion-source-content">完成说明：') + richField(row, 'completion_note', '未填写') + '</p>'
         + (row.review_note ? '<p class="completion-source-content">审核说明：' + richField(row, 'review_note') + '</p>' : '')
@@ -349,12 +382,14 @@
     var form = '';
     if (!m.loading && !m.busy) {
       if (own && (!row || !['pending', 'approved'].includes(row.status) || isExtension(row) && row.status === 'approved')) {
-        var extension = m.request_type === 'extension';
-        form = '<div class="completion-request-form"><label>申报类型<select id="completion_request_type" onchange="CompletionReview.changeType(this.value)"><option value="completion"' + (!extension ? ' selected' : '') + '>完成申报（按时／延期完成）</option><option value="extension"' + (extension ? ' selected' : '') + '>申请延期</option></select></label>'
+        var extension = !m.feedback && m.request_type === 'extension';
+        form = '<div class="completion-request-form">'
+          + (m.feedback ? '<p class="muted">已带入正式周报中的完成反馈，请核对说明和实际完成日期后提交管理员审核。</p>'
+            : '<label>申报类型<select id="completion_request_type" onchange="CompletionReview.changeType(this.value)"><option value="completion"' + (!extension ? ' selected' : '') + '>完成申报（按时／延期完成）</option><option value="extension"' + (extension ? ' selected' : '') + '>申请延期</option></select></label>')
           + (extension ? '<label>申请延期至<input id="completion_requested_due" type="date" value="' + esc(m.requested_due) + '"></label><p class="muted">延期由' + reviewerName(m.key, row, true) + '审核后生效，保留原计划日期与审批记录。</p>'
             : '<label>实际完成日期<input id="completion_date" type="date" value="' + esc(m.completion_date) + '" onchange="CompletionReview.dateChanged()"></label><p class="completion-category">申报类别：<b>' + completionCategory(m) + '</b><span class="muted">按执行截止时间自动判断</span></p>')
           + '<label>' + (extension ? '延期原因' : '完成说明') + '<textarea id="completion_note" data-rich rows="4" maxlength="10000" placeholder="' + (extension ? '说明延期原因及新的完成安排' : '说明完成结果及可核验依据') + '">' + esc(m.completion_note) + '</textarea></label>'
-          + '<button type="button" class="btn primary" onclick="CompletionReview.request()"' + (!m.preview || !m.preview.source_version ? ' disabled' : '') + '>' + (extension ? '提交延期申请' : '提交完成申请') + '</button></div>';
+          + '<button type="button" class="btn primary" onclick="CompletionReview.request()"' + (!m.preview || !m.preview.source_version ? ' disabled' : '') + '>' + (m.feedback ? '提交管理员审核' : extension ? '提交延期申请' : '提交完成申请') + '</button></div>';
       }
       if (own && row && row.status === 'pending') form += '<p class="completion-warning">' + (isExtension(row) ? '延期申请待审核，原执行截止时间继续有效；批准后更新期限，事项继续办理。' : '申请待审核，事项继续滚动；审核通过后销项。') + '</p>';
       if (own && row && !isExtension(row) && row.status === 'approved' && effective(row) !== 'approved') form += '<p class="completion-warning">请联系' + (isCoordination(m.key) ? '协调发起人' : '管理员') + '核对并重新打开原审核记录，再提交新的完成申请。</p>';
@@ -377,11 +412,14 @@
   }
   async function setFilter(field, value) {
     if (!Object.prototype.hasOwnProperty.call(queueFilters, field)) return;
+    if (field === 'review_scope' && role() !== 'ops') return;
     if (queryBusy || pageBusy) return;
     stash(false);
     if (field === 'kind') { queueFilters.kind = String(value || ''); cfg.render(); return; }
     var before = Object.assign({}, currentQuery()), query = { project_id: before.project_id || '', status: before.status || '' };
     query[field] = String(value || '');
+    if (field !== 'review_scope' && before.review_scope) query.review_scope = before.review_scope;
+    if (!query.review_scope) delete query.review_scope;
     var activeCfg = cfg, stamp = context(), epoch = ++queueEpoch;
     function live() { return epoch === queueEpoch && sameContext(stamp); }
     queryBusy = true; queueError = ''; pendingQuery = query; queueContext = stamp; activeCfg.render();
@@ -497,7 +535,7 @@
   function renderQueue(options) {
     var opts = options || {};
     if (opts.review_scope === 'initiated') return renderInitiatedQueue();
-    var all = opts.scope === 'all' && role() !== 'pm', readonly = !['pm', 'ops'].includes(role());
+    var all = opts.scope === 'all' && role() !== 'pm', readonly = !['pm', 'ops'].includes(role()), opsQueue = all && role() === 'ops';
     var unique = new Map();
     (S.completions || []).forEach(function (row) {
       if (!row || typeof row !== 'object') return;
@@ -509,23 +547,26 @@
     var categories=Object.keys(KIND).filter(function(kind){
       return kind!=='milestone' || !filters.project_id || cfg.baselineEnabled?.(filters.project_id)!==false;
     });
-    if(filters.kind && !categories.includes(filters.kind))filters.kind='';
+    if(filters.review_scope==='coordination' || filters.kind && !categories.includes(filters.kind))filters.kind='';
     var ids = Array.isArray(S.completionQueueIds) ? new Set(S.completionQueueIds.map(String)) : null;
     var allowed = Array.from(unique.values()).filter(function (row) { return (all || row.owner_id === S.uid) && (!ids || ids.has(String(row.id)))
       && (!filters.project_id || row.project_id === filters.project_id) && (!filters.status || row.status === filters.status); });
     var selected = allowed.filter(function (row) { return !filters.kind || (row.kind || snapshot(row).kind) === filters.kind; });
     var projects = S.projects || [], more = !!(S.completionMeta && S.completionMeta.has_more), disabled = queryBusy || pageBusy ? ' disabled' : '';
     return '<section class="card completion-queue"><div class="cardhd"><h3>' + (all ? '事项完成与延期审核' : '我的事项申请') + '<span class="chip">已加载匹配 ' + selected.length + ' 项</span></h3></div>'
-      + '<p class="muted">' + (role() === 'ops' && all ? '选择「审核销项」，逐条核对承办人的完成日期和说明。审核通过后，该事项退出承办人的待处理清单。' : '按事项与承办人逐条审核。完成申请通过才销项。') + '延期批准后按新期限继续办理。</p><div class="completion-filters">'
+      + '<p class="muted">' + (opsQueue ? '选择「审核销项」，逐条核对承办人的完成日期和说明。审核通过后，该事项退出承办人的待处理清单。' : '按事项与承办人逐条审核。完成申请通过才销项。') + '延期批准后按新期限继续办理。</p><div class="completion-filters">'
       + '<label>项目<select onchange="CompletionReview.filter(\'project_id\',this.value)"' + disabled + '>' + filterOptions(projects.map(function (p) { return [p.id, p.name || p.id]; }), filters.project_id, '全部项目') + '</select></label>'
-      + '<label>事项类型（已加载范围）<select onchange="CompletionReview.filter(\'kind\',this.value)"' + disabled + '>' + filterOptions(categories.map(function (k) { return [k, KIND[k]]; }), filters.kind, '全部类型') + '</select></label>'
-      + '<label>审核状态<select onchange="CompletionReview.filter(\'status\',this.value)"' + disabled + '>' + filterOptions(['pending', 'approved', 'rejected', 'withdrawn', 'reopened'].map(function (k) { return [k, LABEL[k]]; }), filters.status, '全部状态') + '</select></label></div>'
+      + (filters.review_scope==='coordination' ? '' : '<label>事项类型（已加载范围）<select onchange="CompletionReview.filter(\'kind\',this.value)"' + disabled + '>' + filterOptions(categories.map(function (k) { return [k, KIND[k]]; }), filters.kind, '全部类型') + '</select></label>')
+      + '<label>审核状态<select onchange="CompletionReview.filter(\'status\',this.value)"' + disabled + '>' + filterOptions(['pending', 'approved', 'rejected', 'withdrawn', 'reopened'].map(function (k) { return [k, LABEL[k]]; }), filters.status, '全部状态') + '</select></label>'
+      + (opsQueue ? '<label>审核范围<select onchange="CompletionReview.filter(\'review_scope\',this.value)"' + disabled + '>'
+        + filterOptions([['coordination', '协调需求完成申请']], filters.review_scope, '全部事项') + '</select></label>' : '') + '</div>'
       + (queueError ? '<p class="completion-error" role="alert">' + esc(queueError) + '；已加载记录保留。</p>' : '')
       + (queryBusy ? '<p role="status">正在按筛选条件读取审核记录…</p>' : selected.length ? '<div class="tablewrap"><table><thead><tr><th>事项与来源</th><th>承办人</th><th>申报类别／日期</th><th>审核状态</th><th>操作</th></tr></thead><tbody>' + selected.map(function (row) {
         var source = snapshot(row), token = register(row.source_key, { owner_id: row.owner_id, readOnly: readonly || role() === 'ops' && !canReview(row), id: row.id });
         return '<tr><td><b>' + esc(source.title || row.title || '工作事项') + '</b><div class="completion-source-content">' + sourceWhat(source, row) + '</div>'
           + '<small class="muted">' + (all ? esc(projectName(row.project_id)) + ' · ' : '')
-          + esc(KIND[source.kind || row.kind] || '工作事项') + ' · ' + esc(source.due || row.due || '未设最晚时间') + '</small></td><td>' + esc(row.owner_name || row.owner_id) + '</td>'
+          + esc(KIND[source.kind || row.kind] || '工作事项') + ' · ' + esc(source.due || row.due || '未设最晚时间')
+          + (source.coordination_review ? ' · 正式反馈周 '+esc(source.coordination_review.report_week) : '') + '</small></td><td>' + esc(row.owner_name || row.owner_id) + '</td>'
           + '<td><span class="completion-request-kind">' + (isExtension(row) ? '申请延期' : row.completion_category ? categoryLabel(row) : '完成申请')
           + '</span><div>' + esc(isExtension(row) ? row.requested_due || '—' : row.completion_date || '—') + '</div></td><td>' + badgeRow(row) + '</td><td><button type="button" class="btn" onclick="CompletionReview.openKey(' + token + ')">'
           + (canReview(row) && row.status === 'pending' ? (role() === 'ops' && !isExtension(row) ? '审核销项' : '审核') : '查看') + '</button></td></tr>';
@@ -569,7 +610,7 @@
     return recognitionHtml(key,opts.owner_id || S.uid,recognitionFor(key,opts),!opts.readOnly) || (row ? badgeRow(row) : '');
   }
 
-  global.CompletionReview = { configure: configure, withSourceIndex: withSourceIndex, binding: binding, badge: badge, actionHtml: actionHtml, reportedStatus: reportedStatus, saveReportedDate: saveReportedDate, approved: approved, completionFor: completionFor, effectiveDue: effectiveDue, renderQueue: renderQueue,
+  global.CompletionReview = { configure: configure, withSourceIndex: withSourceIndex, binding: binding, badge: badge, actionHtml: actionHtml, coordinationFeedbackAction: coordinationFeedbackAction, reportedStatus: reportedStatus, saveReportedDate: saveReportedDate, approved: approved, completionFor: completionFor, effectiveDue: effectiveDue, renderQueue: renderQueue,
     loadInitiated: loadInitiated, renderInitiatedQueue: renderInitiatedQueue, filterInitiated: filterInitiated, moreInitiated: moreInitiated, refreshInitiated: refreshInitiated, invalidateInitiated: invalidateInitiated,
     snapshotsHtml: snapshotsHtml, overlayHtml: overlayHtml, open: open, openKey: openKey, close: close, refresh: refresh,
     request: requestCompletion, review: review, changeType: changeType, dateChanged: dateChanged, filter: setFilter, loadMore: loadMore };

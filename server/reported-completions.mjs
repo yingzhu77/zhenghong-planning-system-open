@@ -12,6 +12,34 @@ export function lockReportEvidence(client,id) {
   return client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['report-evidence:'+id]);
 }
 
+function isCoordinationReviewSource(key) {
+  if (typeof key!=='string') return false;
+  const [kind,project,id,group,item,...rest] = key.split(':');
+  return kind==='coord' && Boolean(project && id) && (group===undefined || group==='coord' && Boolean(item) && !rest.length);
+}
+
+export async function loadCoordinationReviewEvidence(client, ownerId, reportId, key, source, completedOn) {
+  if (!isCoordinationReviewSource(key)) fail(400,'此入口仅用于协调需求的完成申报。');
+  const report = (await client.query(`SELECT r.id::text,r.author_id,r.project_id,r.scope_project_ids,r.biz,r.updated_at,r.submitted_at,
+      COALESCE(r.scope_week,app_private.weekly_collaboration_existing_report_week(r.period,r.submitted_at))::text AS report_week
+    FROM public.reports r WHERE r.id=$1 AND r.submitted_at IS NOT NULL`, [reportId])).rows[0];
+  if (!report || !(report.project_id===source.project_id || report.scope_project_ids?.includes(source.project_id)))
+    fail(403,'只能使用本人承办且已提交的周报反馈。');
+  const matches = (Array.isArray(report.biz?.followups) ? report.biz.followups : [])
+    .filter(row => row?.source_key===key && (row.owner_id || report.author_id)===ownerId);
+  const row = matches[0];
+  if (matches.length!==1 || !row) fail(403,'只能使用本人承办且已提交的周报反馈。');
+  if (row.what?.trim?.()!==source.what.trim()) fail(409,'该事项的原始来源已变化，请重新核对。');
+  const progress = row.progress?.trim?.();
+  const reportedOn = [shanghaiDate(),shanghaiDate(report.updated_at || report.submitted_at)].sort()[0];
+  const recognized = recognizeProgress({subject:row.what,progress,effectiveDue:row.effective_due || row.due,reportedOn});
+  if (!progress || progress.length>10000 || !isWholeCompletionFeedback(row,recognized))
+    fail(409,'请先在正式周报中核对整项完成反馈，仍有未完成内容的事项继续办理。');
+  if (!validProgressDate(completedOn,reportedOn) || (recognized.completedOn && recognized.completedOn!==completedOn))
+    fail(400,'实际完成日期应与已提交的反馈一致，且不得晚于该反馈日期。');
+  return {report_id:report.id,report_week:report.report_week,progress};
+}
+
 export function uniqueReportProgressEntries(report) {
   const seen = new Map();
   for (const entry of reportProgressEntries(report)) {
@@ -24,12 +52,21 @@ export function uniqueReportProgressEntries(report) {
 export function annotateReportProgress(report) {
   if (!report.id || !report.project_id || !report.author_id || !report.biz) return report;
   const reportedOn = shanghaiDate(report.updated_at || report.submitted_at || undefined);
+  const candidates = new Map((report.submitted_at && Array.isArray(report.biz.followups) ? report.biz.followups : [])
+    .filter(row => isCoordinationReviewSource(row?.source_key) && row.progress?.trim?.())
+    .map(row => [evidenceId({key:row.source_key,ownerId:row.owner_id || report.author_id}),row]));
   const recognized = uniqueReportProgressEntries(report).map(entry => {
     const result = recognizeProgress({...entry, reportedOn});
     return { source_key:entry.key, owner_id:entry.ownerId, status:result.status,
+      ...(isWholeCompletionFeedback(candidates.get(evidenceId(entry)),result) ? { coordination_review_candidate:true } : {}),
       ...(result.completedOn ? { completed_on:result.completedOn } : {}) };
   }).filter(entry => entry.status !== 'not_reported');
   return recognized.length ? {...report, progress_recognition:recognized} : report;
+}
+
+function isWholeCompletionFeedback(row,recognized) {
+  return Boolean(row && recognized.status!=='incomplete'
+    && (row.status==='completed' || recognized.status==='awaiting_date' || recognized.completedOn));
 }
 
 async function complete(client, owner, report, entry, completedOn, submittedBy) {
@@ -83,6 +120,7 @@ export async function completeFromReport(client, user, report, collaborative = f
     && (collaborative || entry.ownerId===user.id) && entry.progress.trim().length<=10000)
     .sort((a,b)=>a.key.localeCompare(b.key) || a.ownerId.localeCompare(b.ownerId));
   for (const entry of entries) {
+    if (isCoordinationReviewSource(entry.key)) continue;
     const {completedOn} = recognizeProgress({...entry, reportedOn});
     if (!completedOn) continue;
     if (entry.ownerId!==user.id) await identity(client, entry.ownerId);
@@ -104,6 +142,7 @@ export async function supplyReportedCompletionDate(pool, user, body) {
     const report = (await client.query('SELECT id,project_id,author_id,updated_at,updated_at::text AS evidence_revision,submitted_at,biz FROM public.reports WHERE id=$1',[id])).rows[0];
     const entry = report && uniqueReportProgressEntries(report).find(entry => entry.key===key && entry.ownerId===user.id);
     if (!entry) fail(403,'只能为本人承办且已提交的事项补日期。');
+    if (isCoordinationReviewSource(key)) fail(409,'请从正式周报核对完成反馈后，提交管理员审核。');
     const latest = [reportedOn, shanghaiDate(report.updated_at || report.submitted_at)].sort()[0];
     if (date>latest || entry.progress.trim().length>10000) fail(400,'实际完成日期应在该周报保存当天或之前。');
     const status = recognizeProgress({...entry, reportedOn:latest}).status;
