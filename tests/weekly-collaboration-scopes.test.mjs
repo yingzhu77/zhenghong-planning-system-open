@@ -208,6 +208,8 @@ test('本周负责人可撤回已提交周报，保留共享稿和附件，组�
   assert.equal(memberState.can_withdraw,false);
   assert.match(memberState.withdraw_unavailable_reason,/仅本周指定的提交负责人/);
   const reportId=String(published.report.id);
+  await assert.rejects(service.change(retailPeer,{...scope,plan_id:plan.id,cell:progressCell,
+    update:edit('已发布周报不能再直接改稿'),operation_id:randomUUID()}),conflict);
   const request={...scope,report_id:reportId,revision:published.revision,operation_id:randomUUID()};
   await assert.rejects(service.withdraw(retailPeer,request),denied);
   await assert.rejects(service.withdraw(retailLead,{...request,revision:draft.revision}),conflict);
@@ -1139,6 +1141,57 @@ test('同一账号两个标签页保持不同焦点时，空闲长轮询不会�
   } finally { clearTimeout(timer); }
 });
 
+test('轮询读到一半时，只响应同一房间的通知',async t=>{
+  const f=await fixture(t);
+  const active=inWeek(a), unrelated=inWeek(b);
+  await confirm(f,retailLead,a,item('匿名房间通知校验'));
+  await f.service.settings(operator,{...active,submitter_id:retailLead.id});
+  await f.service.settings(operator,{...unrelated,submitter_id:retailLead.id});
+  let gate, reads=0;
+  const service=createWeeklyCollaboration({
+    async connect() {
+      const client=await f.pool.connect();
+      return {...client, async query(sql,values) {
+        const result=await client.query(sql,values);
+        if (typeof sql==='string' && sql.includes('SELECT actor_name,recorded_at AS at,cell') && values[0]===a.project_id) reads++;
+        if (sql==='COMMIT' && gate) {
+          const waiting=gate;
+          gate=null;
+          client.release();
+          await waiting();
+        }
+        return result;
+      }};
+    }
+  });
+  const stable=await service.open(retailLead,active);
+  const body={...active,since_revision:stable.revision,since_cursor:stable.cursor};
+  const controller=new AbortController();
+  let cancellation;
+  reads=0;
+  gate=async()=>{
+    await service.open(retailLead,{...unrelated,tab_id:randomUUID()});
+    cancellation=setTimeout(()=>controller.abort(),250);
+  };
+  try {
+    assert.equal(await service.poll(retailLead,body,controller.signal),null);
+    assert.equal(reads,1,'其他项目的通知不应重新查询本房间');
+  } finally {clearTimeout(cancellation);}
+  reads=0;
+  let editReads=0;
+  gate=async()=>{
+    const before=reads;
+    await service.change(retailLead,{...active,plan_id:stable.plan.id,cell:progressCell,
+      update:edit('读取过程中提交的进展'),operation_id:randomUUID()});
+    editReads=reads-before;
+  };
+  const refreshed=await service.poll(retailLead,body);
+  assert.equal(refreshed.revision,stable.revision+1);
+  assert.equal(contents(refreshed.cells[progressCell]),'读取过程中提交的进展');
+  assert.equal(editReads,1,'写入只需要在保存后读取一次完整状态');
+  assert.equal(reads-editReads,2,'同房间写入需要在下一次读取中可见');
+});
+
 test('空闲轮询只读一次状态，下一轮读到其他实例的编辑并重新验证权限',async t=>{
   const f=await fixture(t);
   const scope=inWeek(custom);
@@ -1176,4 +1229,7 @@ test('空闲轮询只读一次状态，下一轮读到其他实例的编辑并�
   await f.admin.query('DELETE FROM public.project_reporting_grants WHERE project_id=$1 AND user_id=$2 AND line=$3',
     [custom.project_id,retailPeer.id,custom.line]);
   await assert.rejects(monitored.poll(retailPeer,body),denied);
+  await assert.rejects(monitored.change(retailPeer,{...scope,plan_id:stable.plan.id,cell:progressCell,
+    update:edit('撤权后的输入不得保存'),operation_id:randomUUID()}),denied);
+  assert.equal((await monitored.open(retailLead,scope)).revision,edited.revision);
 });

@@ -95,7 +95,7 @@ function monthsOf(scope) {
   return {current,next};
 }
 
-async function monthlySources(client, scope, draft, user, status) {
+async function monthlySources(client, scope, draft, user, status, { currentOnly = false } = {}) {
   const months=monthsOf(scope);
   const result=await client.query(`SELECT v.month, to_jsonb(m) AS shared, to_jsonb(p) AS confirmed,
       j.project_type, $5::date=date_trunc('week',now() AT TIME ZONE 'Asia/Shanghai')::date AS current_week,
@@ -105,7 +105,7 @@ async function monthlySources(client, scope, draft, user, status) {
       AND m.owner_id=$4 AND m.plan_month=(v.month||'-01')::date
     LEFT JOIN public.monthly_plans p ON p.project_id=$1 AND p.line=$2 AND p.report_scope_id IS NOT DISTINCT FROM $3::text
       AND p.confirmed_by=$4 AND p.plan_month=(v.month||'-01')::date`,
-    [...scope.eligibility,draft.submitter_id,scope.week,[months.current,months.next]]);
+    [...scope.eligibility,draft.submitter_id,scope.week,currentOnly?[months.current]:[months.current,months.next]]);
   const planFor=(row,key)=>{
     const {month,project_type,confirmed,shared,unavailable,current_week}=row;
     const usingShared=!!shared || !confirmed && !unavailable;
@@ -127,7 +127,8 @@ async function monthlySources(client, scope, draft, user, status) {
     };
   };
   const byMonth=new Map(result.rows.map(row=>[row.month,row]));
-  return {current:planFor(byMonth.get(months.current),'current'),next:planFor(byMonth.get(months.next),'next')};
+  const current=planFor(byMonth.get(months.current),'current');
+  return currentOnly?{current}:{current,next:planFor(byMonth.get(months.next),'next')};
 }
 
 async function lockSharedMonth(client,scope,owner,month) {
@@ -403,9 +404,8 @@ async function pendingSources(client,person,scope,projectIds,previous) {
 export function createWeeklyCollaboration(pool) {
   const events = new EventEmitter().setMaxListeners(0);
   const presence = new Map();
-  let sequence = 0;
   let nextSweep = 0;
-  function notify(scope) { sequence++; events.emit(scope.key); }
+  function notify(scope) { events.emit(scope.key); }
 
   function people(scope, eligible) {
     const now = Date.now();
@@ -487,22 +487,30 @@ export function createWeeklyCollaboration(pool) {
     });
   }
 
-  async function state(client, user, scope, settings, presenceInput) {
-    const draft=await readWeek(client,scope);
+  async function roomStatus(client,scope,draft,settings) {
     if (draft && draft.report_scope_id!==scope.scopeId) fail(409,'该周的合并填报范围已变化，请核对原协同稿。');
     const eligible=settings || draft
       ? (await client.query('SELECT * FROM app_private.weekly_collaboration_participants($1,$2,$3)',scope.eligibility)).rows : [];
     const submitter = draft && eligible.find(person => person.user_id === draft.submitter_id);
     let status = 'unconfigured';
+    if (draft?.published_report_id) status = 'published';
+    else if (draft && !submitter) status = 'submitter_unavailable';
+    else if (draft) status = !draft.plan_id && !draft.shared_monthly_plan_id && await existingReport(client,scope,submitter.user_id)
+      ? 'legacy_report':'ready';
+    return {status,eligible,submitter};
+  }
+
+  async function state(client, user, scope, settings, presenceInput) {
+    const draft=await readWeek(client,scope);
+    const room=await roomStatus(client,scope,draft,settings);
+    const {eligible,submitter}=room;
+    let {status}=room;
     let plan = null;
     let monthPlans = null;
     let report = null;
-    if (draft?.published_report_id) {
+    if (status==='published') {
       report = (await client.query('SELECT * FROM public.reports WHERE id=$1',[draft.published_report_id])).rows[0] || null;
-      status = 'published';
-    } else if (draft && !submitter) status = 'submitter_unavailable';
-    else if (draft) status = !draft.plan_id && !draft.shared_monthly_plan_id && await existingReport(client,scope,submitter.user_id)
-      ? 'legacy_report':'ready';
+    }
     if (status==='ready' || status==='published') {
       monthPlans=await monthlySources(client,scope,draft,user,status);
       if (status==='ready') ({status,plan}=currentRoomPlan(draft,monthPlans.current));
@@ -589,14 +597,21 @@ export function createWeeklyCollaboration(pool) {
     const scope=scopeOf(body),deadline=Date.now()+12000;
     for (;;) {
       if (signal?.aborted) return null;
-      const start=sequence;
-      const next=await openState(user,scope,body);
+      // Watch the requested room while its snapshot is being read, before the
+      // regular long-poll wait starts. Other rooms cannot invalidate this read.
+      let noticed=false;
+      const markNotice=()=>{ noticed=true; };
+      events.on(scope.key,markNotice);
+      let next;
+      try {
+        next=await openState(user,scope,body);
+      } finally { events.off(scope.key,markNotice); }
       if (next.revision!==body.since_revision || next.cursor!==body.since_cursor) return next;
       const remaining=deadline-Date.now();
       if (remaining<=0) return null;
       // A notice can race with the read or leave this caller's visible state unchanged.
       // Keep its request waiting instead of prompting another immediate poll.
-      if (sequence===start) {
+      if (!noticed) {
         // The browser immediately polls again after a quiet timeout. Its next
         // request refreshes access and state, including writes from other paths.
         if (!await waitForChange(scope,signal,remaining)) return null;
@@ -1053,27 +1068,30 @@ export function createWeeklyCollaboration(pool) {
       const draft=await readWeek(client,scope);
       if (draft) await lockSharedMonth(client,scope,draft.submitter_id,monthsOf(scope).current);
       if (await replay(client,user,scope,operation,fingerprint)) return state(client,user,scope,false);
-      const current=await state(client,user,scope,false);
-      if (!current.can_edit) fail(409,'该周协同稿当前无法编辑，请刷新后核对。');
-      if (current.plan.id !== planId) fail(409,'协同事项来源已变化，原输入保留在当前浏览器。');
+      const room=await roomStatus(client,scope,draft,false);
+      if (room.status!=='ready') fail(409,'该周协同稿当前无法编辑，请刷新后核对。');
+      const {current}=await monthlySources(client,scope,draft,user,room.status,{currentOnly:true});
+      const {status,plan}=currentRoomPlan(draft,current);
+      if (status!=='ready') fail(409,'该周协同稿当前无法编辑，请刷新后核对。');
+      if (plan.id !== planId) fail(409,'协同事项来源已变化，原输入保留在当前浏览器。');
       const cell = body.cell;
-      const cells = {...current.cells};
+      const cells = {...draft.cells};
       if (dateCell) {
-        if (!current.plan.items.some(item => cell === item.source_id + ':actual_date'))
+        if (!plan.items.some(item => cell === item.source_id + ':actual_date'))
           fail(400,'协同单元格不属于当前事项。');
         if ((cells[cell] || '') !== previousDate && (cells[cell] || '') !== actualDate)
           throw new HttpError(409,'组员已更新该事项的实际完成时间，请核对当前日期后重新选择。','actual_completion_date_conflict');
         if (actualDate) cells[cell] = actualDate;
         else delete cells[cell];
       } else {
-        if (!validCell(current.plan,cell)) fail(400,'协同单元格不属于当前事项。');
+        if (!validCell(plan,cell)) fail(400,'协同单元格不属于当前事项。');
         cells[cell] = readCell(cells[cell],bytes);
       }
       if (Buffer.byteLength(JSON.stringify(cells)) > maxDraftBytes) fail(400,'该周协同稿累计改动已达上限。');
-      const revision = current.revision + 1;
+      const revision = draft.revision + 1;
       await client.query(`UPDATE app_private.weekly_collaboration_drafts SET plan_id=$4,cells=$5::jsonb,revision=$6,shared_monthly_plan_id=$7
-        WHERE ${weekFilter}`,[...scope.weekValues,current.plan.confirmed_id ?? null,JSON.stringify(cells),revision,
-        current.plan.shared?current.plan.id:null]);
+        WHERE ${weekFilter}`,[...scope.weekValues,plan.confirmed_id ?? null,JSON.stringify(cells),revision,
+        plan.shared?plan.id:null]);
       await appendOperation(client,user,scope,operation,'edit',revision,body.cell,fingerprint);
       return state(client,user,scope,false);
     });
