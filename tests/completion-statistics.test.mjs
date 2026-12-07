@@ -118,10 +118,8 @@ test('complete employee statistics preserve authorization, dates, frozen deadlin
       const source = await previewCompletion(pool, pm, { source_key: key });
       const row = await requestCompletion(pool, pm, { source_key: key, source_version: source.source_version,
         completion_date: '2026-10-21', completion_note: '匿名来源验证' });
-      if (source.kind === 'coord') {
-        await assert.rejects(reviewCompletion(pool, ops, approval(row)), error => error.status === 403);
-        await reviewCompletion(pool, pm, approval(row));
-      } else await reviewCompletion(pool, ops, approval(row));
+      const approved = await reviewCompletion(pool, ops, approval(row));
+      assert.equal(approved.reviewer_id, ops.id);
     }
     for (const kind of ['milestone', 'plan', 'coord']) {
       const result = await completionStatistics(pool, ops, { ...range, kind, discipline: '工程' });

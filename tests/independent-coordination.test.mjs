@@ -15,7 +15,6 @@ const review = (row, decision = 'approve', note = '') => ({ id: row.id, expected
 async function fixture(t) {
   // Explicit, empty, anonymous DB. No live config, SMTP, files or user sessions.
   const db = await initializedDatabase(); t.after(() => db.close());
-  await db.exec(migration);
   const admin = testPool(db, null), pool = testPool(db);
   await admin.query("INSERT INTO public.projects(id,name,project_type) VALUES('independent-res','匿名住宅','res'),('independent-com','匿名商业','com'),('independent-private','未授权项目','res')");
   for (const [id, name, role, primary, line] of [

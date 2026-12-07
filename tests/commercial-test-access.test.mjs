@@ -150,10 +150,8 @@ test('completion sources expand real coordination targets, enforce actual plan r
   await assert.rejects(reviewCompletion(f.pool, ops, { id: pending.id, expected_revision: pending.revision, decision: 'approve', note: '' }), error => error.status === 409 && error.code === 'source_changed');
   assert.deepEqual((await f.admin.query('SELECT status,revision,history FROM public.completion_requests WHERE id=$1', [pending.id])).rows[0], { status: 'pending', revision: 1, history: [] });
   for (const source of newOwnSources) await assert.rejects(requestCompletion(f.pool,wild,{source_key:source.source_key,source_version:source.source_version,completion_date:'2026-10-20',completion_note:'已撤销模块新申报'}),status(403));
-  // Coordination is confirmed by its originating reporter; handovers retain
-  // operator review. Exercise revocation through each actually authorized role.
-  await assert.rejects(reviewCompletion(f.pool,ops,{id:ownCoordPending.id,expected_revision:ownCoordPending.revision,decision:'approve',note:''}),error => error.status===403 && error.code==='completion_forbidden');
-  for (const [request,reviewer] of [[ownCoordPending,wild],[ownHandoverPending,ops]]) {
+  // A revoked source blocks both its originator and an administrator.
+  for (const [request,reviewer] of [[ownCoordPending,wild],[ownCoordPending,ops],[ownHandoverPending,ops]]) {
     await assert.rejects(reviewCompletion(f.pool,reviewer,{id:request.id,expected_revision:request.revision,decision:'approve',note:''}),error => error.status===409 && error.code==='source_changed');
     assert.deepEqual((await f.admin.query('SELECT status,revision,history FROM public.completion_requests WHERE id=$1',[request.id])).rows[0],{status:'pending',revision:1,history:[]});
   }

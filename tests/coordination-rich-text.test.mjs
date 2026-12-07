@@ -87,15 +87,15 @@ test('migration keeps old coordination fingerprints, original rows, trigger iden
   assert.equal(source.source_version, expected); assert.equal(source.rich_text, undefined); assert.equal(source.source_snapshot.rich_text, undefined);
 });
 
-test('coordination completion preview, initiator review, statistics and immutable history retain original source formatting', async t => {
+test('coordination completion preview, administrator review, statistics and immutable history retain original source formatting', async t => {
   const f = await fixture(t), saved = await createCoordinationTask(f.pool, origin, f.body());
   const preview = await previewCompletion(f.pool, owner, { source_key: saved.source_key });
   assert.deepEqual(preview.rich_text, format);
   const pending = await requestCompletion(f.pool, owner, { source_key: saved.source_key, source_version: preview.source_version, completion_date: '2026-10-25', completion_note: '已核对并附验收结果' });
   assert.deepEqual(pending.source_snapshot.rich_text, format);
-  await assert.rejects(reviewCompletion(f.pool, ops, { id: pending.id, expected_revision: pending.revision, decision: 'approve', note: '' }), error => error.status === 403);
-  const approved = await reviewCompletion(f.pool, origin, { id: pending.id, expected_revision: pending.revision, decision: 'approve', note: '' });
+  const approved = await reviewCompletion(f.pool, ops, { id: pending.id, expected_revision: pending.revision, decision: 'approve', note: '' });
   assert.equal(approved.source_version, preview.source_version);
+  assert.equal(approved.reviewer_id, ops.id);
   const reread = (await listCompletions(f.pool, origin, { id: pending.id }))[0];
   assert.deepEqual(reread.source_snapshot.rich_text, format); assert.deepEqual(reread.history[0].data.source_snapshot.rich_text, format);
   const stats = await completionStatistics(f.pool, ops, { kind: 'coord', start: '2026-01-01', end: '2026-12-31' });
