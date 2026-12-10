@@ -1,5 +1,8 @@
 # Source-only exact allowlist. Review new paths and contents before adding them.
 *
+!/.github/
+!/.github/workflows/
+!/.github/workflows/planning-checks.yml
 !/db/
 !/deploy/
 !/docs/
