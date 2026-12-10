@@ -1,0 +1,72 @@
+name: Planning release checks
+
+on:
+  push:
+    branches:
+      - main
+      - codex/automatic-weekly-collaboration-20261112
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  planning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Check source exclusions and migration order
+        run: npm run check:source
+      - name: Smoke-test empty initialization and runtime role on PostgreSQL 17
+        run: |
+          database=$(docker run --detach --rm --network none \
+            --env POSTGRES_PASSWORD=ci-disposable-admin \
+            --env APP_DB_PASSWORD=ci-disposable-runtime \
+            --env POSTGRES_DB=planning_ci \
+            --tmpfs /var/lib/postgresql/data \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/db,target=/docker-entrypoint-initdb.d,readonly" \
+            postgres:17-alpine)
+          trap 'docker stop "$database" >/dev/null 2>&1 || true' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres -d planning_ci >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec -i "$database" psql -U postgres -d planning_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DO $check$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM public.projects) OR EXISTS (SELECT 1 FROM app_private.auth_users) THEN
+              RAISE EXCEPTION 'Empty installation unexpectedly contains business data or accounts';
+            END IF;
+            IF to_regprocedure('app_private.lock_completion_source(uuid)') IS NULL THEN
+              RAISE EXCEPTION 'Completion review migration was not applied';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime'
+              AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)
+            ) THEN
+              RAISE EXCEPTION 'Application runtime role has unexpected privileges';
+            END IF;
+          END
+          $check$;
+          SET ROLE app_runtime;
+          SELECT count(*) FROM public.projects;
+          SQL
+      - name: Verify empty initialization, legacy drafts, and scoped submissions
+        run: |
+          npm run assets:vendor
+          node --test --test-concurrency=1 \
+            tests/source-database.test.mjs \
+            tests/automatic-weekly-collaboration.test.mjs \
+            tests/weekly-collaboration-scopes.test.mjs \
+            tests/live-report-reference-permissions.test.mjs
